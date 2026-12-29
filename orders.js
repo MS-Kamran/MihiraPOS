@@ -1,17 +1,7 @@
 /**
- * Orders Page — Grouped order cards with lifecycle actions
+ * Orders Page — Grouped order cards, detail modal, courier copy,
+ * invoice print, edit, cancel, payment, and return management.
  */
-if (typeof window.formatStockDisplay !== 'function') {
-  window.formatStockDisplay = function(totalPieces, setSize) {
-    if (!setSize || setSize <= 1) return `${totalPieces} Pcs`;
-    const sets = Math.floor(totalPieces / setSize);
-    const pieces = totalPieces % setSize;
-    if (sets === 0 && pieces === 0) return "0";
-    if (sets === 0) return `${pieces} Pcs`;
-    if (pieces === 0) return `<span style="color:var(--accent);font-weight:700">${sets} Sets</span>`;
-    return `<span style="color:var(--accent);font-weight:700">${sets} Sets</span> + ${pieces} Pcs`;
-  };
-}
 
 let allOrders = [];
 let groupedOrders = {};
@@ -19,23 +9,31 @@ let activeTab = "All";
 let activePayFilter = "All";
 let allReturns = [];
 let inventoryCache = [];
+let visibleOrdersLimit = 50;
+let isActionBusy = false;
 
 document.addEventListener("DOMContentLoaded", async () => {
   setupTabs();
   setupPaymentFilters();
-  document.getElementById("searchOrders").addEventListener("input", renderOrders);
-  document.getElementById("dateFrom").addEventListener("change", renderOrders);
-  document.getElementById("dateTo").addEventListener("change", renderOrders);
 
-  // Close modal on overlay click
-  document.getElementById("updateModal").addEventListener("click", (e) => {
-    if (e.target.classList.contains("modal-overlay")) closeUpdateModal();
+  const searchInput = document.getElementById("searchOrders");
+  let searchTimer = null;
+  searchInput.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      visibleOrdersLimit = 50;
+      renderOrders();
+      if (activeTab === "Returned") renderReturns();
+    }, 150);
   });
-  document.getElementById("paymentModal").addEventListener("click", (e) => {
-    if (e.target.classList.contains("modal-overlay")) closePaymentModal();
-  });
-  document.getElementById("returnModal").addEventListener("click", (e) => {
-    if (e.target.classList.contains("modal-overlay")) closeReturnModal();
+
+  document.getElementById("dateFrom").addEventListener("change", () => { visibleOrdersLimit = 50; renderOrders(); });
+  document.getElementById("dateTo").addEventListener("change", () => { visibleOrdersLimit = 50; renderOrders(); });
+
+  ["updateModal", "paymentModal", "returnModal", "orderDetailModal", "editOrderModal"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", (e) => {
+      if (e.target.classList.contains("modal-overlay")) e.target.classList.remove("open");
+    });
   });
 
   await loadOrders();
@@ -44,9 +42,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 function setupTabs() {
   document.querySelectorAll("#statusTabs .tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelector("#statusTabs .tab-btn.active").classList.remove("active");
+      document.querySelector("#statusTabs .tab-btn.active")?.classList.remove("active");
       btn.classList.add("active");
       activeTab = btn.dataset.status;
+      visibleOrdersLimit = 50;
       renderOrders();
       toggleReturnsPanel();
     });
@@ -56,46 +55,60 @@ function setupTabs() {
 function setupPaymentFilters() {
   document.querySelectorAll("#paymentFilters .pill-filter").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelector("#paymentFilters .pill-filter.active").classList.remove("active");
+      document.querySelector("#paymentFilters .pill-filter.active")?.classList.remove("active");
       btn.classList.add("active");
       activePayFilter = btn.dataset.pay;
+      visibleOrdersLimit = 50;
       renderOrders();
     });
   });
 }
 
-async function loadOrders() {
+async function loadOrders(showFeedback = false) {
+  const refreshBtn = document.getElementById("refreshOrdersBtn");
+  if (refreshBtn && showFeedback) {
+    refreshBtn.disabled = true;
+    refreshBtn.innerHTML = '<i class="ri-loader-4-line ri-spin"></i> Refreshing...';
+  }
+
   try {
-    // Load inventory for product images and return qty lookups
     const [ordersData, returnsData, invData] = await Promise.all([
-      Api.getOrders().catch(err => ({ error: err.message })),
-      Api.getReturns().catch(err => ({ error: err.message })),
-      Api.getInventory().catch(err => ({ error: err.message }))
+      Api.getOrders().catch((err) => ({ error: err.message })),
+      Api.getReturns().catch(() => []),
+      Api.getInventory().catch(() => []),
     ]);
 
-    // If orders API fundamentally failed (network or parse error)
     if (ordersData && ordersData.error) {
       throw new Error("Orders API failed: " + ordersData.error);
     }
-    // Also if it returned a backend error object
-    if (!Array.isArray(ordersData)) {
-      if (ordersData && ordersData.error) throw new Error(ordersData.error);
-      allOrders = [];
-    } else {
-      allOrders = ordersData;
-    }
-
+    allOrders = Array.isArray(ordersData) ? ordersData : [];
     allReturns = Array.isArray(returnsData) ? returnsData : [];
     inventoryCache = Array.isArray(invData) ? invData : [];
-    
+
+    if (typeof window.__setKnownOrderCount === "function") {
+      window.__setKnownOrderCount(allOrders.length);
+    }
+
     groupOrders();
     renderOrders();
     toggleReturnsPanel();
     document.getElementById("loading").classList.add("hidden");
     document.getElementById("orders-list").classList.remove("hidden");
+
+    if (showFeedback) showToast("Orders refreshed", "success");
   } catch (err) {
     console.error("loadOrders failed:", err);
-    document.getElementById("loading").innerHTML = `<div style="text-align:center;padding:40px;"><i class="ri-wifi-off-line" style="font-size:48px;color:var(--text-muted);display:block;margin-bottom:12px;"></i><p style="color:var(--text-muted);font-size:14px;">Failed to load orders. Check your connection.</p><button class="btn btn-primary" onclick="loadOrders()" style="margin-top:12px;"><i class="ri-refresh-line"></i> Retry</button></div>`;
+    document.getElementById("loading").innerHTML =
+      `<div style="text-align:center;padding:40px;">
+        <i class="ri-wifi-off-line" style="font-size:48px;color:var(--text-muted);display:block;margin-bottom:12px;"></i>
+        <p style="color:var(--text-muted);font-size:14px;">Failed to load orders. Check your connection.</p>
+        <button class="btn btn-primary" onclick="loadOrders()" style="margin-top:12px;"><i class="ri-refresh-line"></i> Retry</button>
+      </div>`;
+  } finally {
+    if (refreshBtn && showFeedback) {
+      refreshBtn.disabled = false;
+      refreshBtn.innerHTML = '<i class="ri-refresh-line"></i> Refresh';
+    }
   }
 }
 
@@ -103,117 +116,128 @@ window.resetOrderFilters = () => {
   document.getElementById("searchOrders").value = "";
   document.getElementById("dateFrom").value = "";
   document.getElementById("dateTo").value = "";
-  // Reset payment filter
-  document.querySelector('#paymentFilters .pill-filter.active')?.classList.remove('active');
-  document.querySelector('#paymentFilters .pill-filter[data-pay="All"]')?.classList.add('active');
+  document.querySelector("#paymentFilters .pill-filter.active")?.classList.remove("active");
+  document.querySelector('#paymentFilters .pill-filter[data-pay="All"]')?.classList.add("active");
   activePayFilter = "All";
-  // Switch back to All tab
-  document.querySelector('.tab-btn[data-status="All"]').click();
+  visibleOrdersLimit = 50;
+  document.querySelector('.tab-btn[data-status="All"]')?.click();
 };
+
+window.showMoreOrders = () => {
+  visibleOrdersLimit += 50;
+  renderOrders();
+};
+
+function inferDeliveryFee(order) {
+  if (order.delivery_fee !== undefined && order.delivery_fee !== "" && order.delivery_fee !== null) {
+    return parseNumber(order.delivery_fee, 0);
+  }
+  const subtotal = parseNumber(order.subtotal, 0);
+  const total = parseNumber(order.total, 0);
+  const disc = parseDiscountAmount(order.discount, subtotal);
+  const inferred = Math.round(total - (subtotal - disc));
+  // Common delivery fee range safeguard
+  if (inferred >= 0 && inferred <= 300) return inferred;
+  return 0;
+}
+
 function groupOrders() {
   groupedOrders = {};
   allOrders.forEach((row) => {
-    const id = row.order_id;
+    const id = safeStr(row.order_id).trim();
     if (!id) return;
+
+    const cleanPhone = normalizePhone(row.customer_phone || row.customer_id);
     if (!groupedOrders[id]) {
       groupedOrders[id] = {
         order_id: id,
         date: row.date,
         time: row.time,
-        customer_name: row.customer_name,
-        customer_phone: row.customer_phone,
-        customer_address: row.customer_address || "",
-        delivery_status: row.delivery_status || "Pending",
-        payment_status: row.payment_status || "Unpaid",
-        notes: row.notes || "",
-        discount: row.discount || "",
+        customer_name: safeStr(row.customer_name || "Guest").trim(),
+        customer_phone: cleanPhone || safeStr(row.customer_phone).trim(),
+        customer_address: safeStr(row.customer_address || "").trim(),
+        delivery_status: safeStr(row.delivery_status || "Pending").trim(),
+        payment_status: safeStr(row.payment_status || "Unpaid").trim(),
+        payment_method: safeStr(row.payment_method || "").trim(),
+        notes: safeStr(row.notes || "").trim(),
+        discount: safeStr(row.discount || "").trim(),
+        delivery_fee: row.delivery_fee,
+        updated_by: safeStr(row.updated_by || "").trim(),
+        subtotal: 0,
         total: 0,
         paid_amount: 0,
         due_amount: 0,
         rows: [],
       };
     }
-    groupedOrders[id].rows.push(row);
-    // Prefer total_amount (single-row) over summing total_price (legacy multi-row)
-    const rowTotal = parseFloat(row.total_amount) || parseFloat(row.total_price) || 0;
-    if (parseFloat(row.total_amount)) {
-      groupedOrders[id].total = rowTotal;
+
+    const g = groupedOrders[id];
+    g.rows.push(row);
+
+    const rowTotalAmount = parseNumber(row.total_amount, NaN);
+    const rowSubtotal = parseNumber(row.total_price, 0);
+
+    if (!isNaN(rowTotalAmount) && rowTotalAmount > 0) {
+      g.total = rowTotalAmount;
+      g.subtotal = rowSubtotal;
+    } else if (row.total_amount === 0 || row.total_amount === "0") {
+      g.total = 0;
+      g.subtotal = rowSubtotal;
     } else {
-      groupedOrders[id].total += rowTotal;
+      g.subtotal += rowSubtotal;
+      g.total += rowSubtotal;
     }
-    if (row.delivery_status) groupedOrders[id].delivery_status = row.delivery_status;
-    if (row.payment_status) groupedOrders[id].payment_status = row.payment_status;
-    if (row.paid_amount !== undefined) groupedOrders[id].paid_amount = parseFloat(row.paid_amount) || 0;
-    if (row.due_amount !== undefined) groupedOrders[id].due_amount = parseFloat(row.due_amount) || 0;
-    if (row.discount) groupedOrders[id].discount = row.discount;
+
+    if (row.delivery_status) g.delivery_status = safeStr(row.delivery_status).trim();
+    if (row.payment_status) g.payment_status = safeStr(row.payment_status).trim();
+    if (row.payment_method) g.payment_method = safeStr(row.payment_method).trim();
+    if (row.delivery_fee !== undefined && row.delivery_fee !== "") g.delivery_fee = row.delivery_fee;
+    if (row.paid_amount !== undefined) g.paid_amount = parseNumber(row.paid_amount, 0);
+    if (row.due_amount !== undefined) g.due_amount = parseNumber(row.due_amount, 0);
+    if (row.discount) g.discount = safeStr(row.discount).trim();
+    if (row.updated_by) g.updated_by = safeStr(row.updated_by).trim();
   });
 }
 
-// Open Order Detail Popup
-window.toggleAccordion = function(orderId) {
-  openOrderDetail(orderId);
+function getOrderItems(order) {
+  if (!order || !order.rows || order.rows.length === 0) return [];
+  if (order.rows.length === 1) {
+    return parseOrderItems(order.rows[0], inventoryCache);
+  }
+  // Multi-row legacy order support
+  return order.rows.flatMap((r) => parseOrderItems(r, inventoryCache));
+}
+
+function getProductImage(serial, name, color, size) {
+  const match = findInventoryMatch(inventoryCache, serial, name, color, size);
+  return match ? getFirstImageUrl(match["IMAGE LINK"], match.IMAGES) : "";
+}
+
+function buildCourierText(order) {
+  const lines = [];
+  lines.push(order.customer_name || "Customer");
+  lines.push(order.customer_phone || "");
+  if (order.customer_address) lines.push(order.customer_address);
+  const due = order.payment_status === "Paid" ? 0 : (order.due_amount || Math.max(0, order.total - (order.paid_amount || 0)));
+  lines.push(due > 0 ? `COD: ${formatCurrency(due)}` : "PAID (Do not collect)");
+  if (order.notes) lines.push(`Note: ${order.notes}`);
+  return lines.filter(Boolean).join("\n");
+}
+
+window.copyCourierInfo = function (orderId, event) {
+  if (event) {
+    event.stopPropagation();
+    event.preventDefault();
+  }
+  const order = groupedOrders[orderId];
+  if (!order) return;
+  copyToClipboard(buildCourierText(order), "Courier info", event);
 };
 
-// Find matching product image from inventory cache
-function getProductImage(serial, name, color) {
-  const match = inventoryCache.find(i => String(i.SERIAL) === String(serial) || (String(i.NAME) === String(name) && String(i.COLOR) === String(color)));
-  if (match) {
-    return getFirstImageUrl(match["IMAGE LINK"], match.IMAGES);
-  }
-  return "";
-}
-
-// Safely convert API field values to string — handles objects, arrays, nulls
-function safeStr(val) {
-  if (val === null || val === undefined) return "";
-  if (typeof val === 'object') return JSON.stringify(val);
-  return String(val);
-}
-
-// Parse comma-separated item fields from a consolidated order row and build cards with images
-function buildItemRows(order) {
-  const firstRow = order.rows[0];
-  const serials = safeStr(firstRow.serial).split(",").map(s => s.trim());
-  const categories = safeStr(firstRow.category).split(",").map(s => s.trim());
-  const colors = safeStr(firstRow.color).split(",").map(s => s.trim());
-  const sizes = safeStr(firstRow.size).split(",").map(s => s.trim());
-  const quantities = safeStr(firstRow.quantity).split(",").map(s => s.trim());
-  const unitPrices = safeStr(firstRow.unit_price).split(",").map(s => s.trim());
-
-  return serials.map((serial, idx) => {
-    const category = categories[idx] || categories[0] || "Product";
-    const color = colors[idx] || colors[0] || "-";
-    const size = sizes[idx] || sizes[0] || "-";
-    const qty = quantities[idx] || quantities[0] || "1";
-    const uPrice = unitPrices[idx] || unitPrices[0] || "0";
-    const imgUrl = getProductImage(serial, category, color);
-
-    const match = inventoryCache.find(i => String(i.SERIAL) === String(serial) || (String(i.NAME) === String(category) && String(i.COLOR) === String(color)));
-    const setSize = match ? (parseInt(match["CHURI IN A SET"]) || 12) : 12;
-    const setPrice = parseFloat(uPrice) * setSize;
-    const qtyDisplay = formatStockDisplay(parseInt(qty), setSize);
-    const designLabel = match && match.Design ? ` (${match.Design})` : "";
-    const typeBadge = match && match.Type ? `<span class="badge-type">${match.Type}</span> ` : "";
-    const shadeLabel = match && match["Color Shade"] ? ` · ${match["Color Shade"]}` : "";
-
-    return `
-      <div class="order-item-card" style="display:flex; justify-content:space-between; align-items:center;">
-        <div style="display:flex; gap:12px; align-items:center;">
-          ${imgUrl ? `<img src="${imgUrl}" class="order-item-img" referrerpolicy="no-referrer">` : `<div class="order-item-img"></div>`}
-          <div class="order-item-info">
-            <div class="order-item-title">${category}${designLabel}</div>
-            <div class="order-item-meta">${typeBadge}${color}${shadeLabel} · Size ${size} · Serial: ${serial}</div>
-            <div class="order-item-meta" style="font-weight:600;color:var(--text);margin-top:4px;">${qtyDisplay} (৳${formatCurrency(setPrice)}/set)</div>
-          </div>
-        </div>
-        ${order.delivery_status !== "Returned" && order.delivery_status !== "Pending" ? 
-          `<button class="btn-icon danger" onclick="openReturnModal('${order.order_id}', '${serial}', '${category.replace(/'/g,"\\'").replace(/"/g,'&quot;')}', '${color}', '${size}', '${uPrice}', '${qty}')" title="Return Item">
-             <i class="ri-arrow-go-back-line"></i>
-           </button>` : ''}
-      </div>
-    `;
-  }).join("");
-}
+// Backwards-compatible alias
+window.toggleAccordion = function (orderId) {
+  openOrderDetail(orderId);
+};
 
 function renderOrderStats() {
   const fromVal = document.getElementById("dateFrom").value;
@@ -223,19 +247,19 @@ function renderOrderStats() {
 
   const counts = { All: 0, Pending: 0, Packed: 0, Dispatched: 0, Delivered: 0, Returned: 0, Cancelled: 0 };
 
-  Object.keys(groupedOrders).forEach(id => {
-    const order = groupedOrders[id];
+  Object.values(groupedOrders).forEach((order) => {
     const orderDate = parseOrderDate(order.date);
     if (orderDate) {
       if (fromVal) {
-        const fp = fromVal.split("-");
+        const fp = fromVal.split("-").map(Number);
         if (orderDate < new Date(fp[0], fp[1] - 1, fp[2])) return;
       }
       if (toVal) {
-        const tp = toVal.split("-");
-        const toDate = new Date(tp[0], tp[1] - 1, tp[2], 23, 59, 59);
-        if (orderDate > toDate) return;
+        const tp = toVal.split("-").map(Number);
+        if (orderDate > new Date(tp[0], tp[1] - 1, tp[2], 23, 59, 59)) return;
       }
+    } else if (fromVal || toVal) {
+      return;
     }
     counts.All++;
     const status = order.delivery_status || "Pending";
@@ -252,13 +276,13 @@ function renderOrderStats() {
     { key: "Cancelled", icon: "ri-close-circle-line", color: "#64748b" },
   ];
 
-  container.innerHTML = cardConfig.map(c => {
+  container.innerHTML = cardConfig.map((c) => {
     const isActive = activeTab === c.key;
     return `
       <div onclick="switchTab('${c.key}')" style="
         cursor:pointer; padding:14px 12px; border-radius:10px; text-align:center;
-        background:${isActive ? c.color + '18' : 'var(--panel-solid)'};
-        border:1px solid ${isActive ? c.color + '60' : 'var(--border)'};
+        background:${isActive ? c.color + "18" : "var(--panel-solid)"};
+        border:1px solid ${isActive ? c.color + "60" : "var(--border)"};
         transition: all 0.2s;
       ">
         <i class="${c.icon}" style="font-size:20px; color:${c.color}; display:block; margin-bottom:4px;"></i>
@@ -271,7 +295,8 @@ function renderOrderStats() {
 
 function switchTab(status) {
   activeTab = status;
-  document.querySelectorAll("#statusTabs .tab-btn").forEach(btn => {
+  visibleOrdersLimit = 50;
+  document.querySelectorAll("#statusTabs .tab-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.status === status);
   });
   renderOrders();
@@ -280,99 +305,130 @@ function switchTab(status) {
 
 function renderOrders() {
   renderOrderStats();
-  const search = document.getElementById("searchOrders").value.toLowerCase();
+  const search = document.getElementById("searchOrders").value.toLowerCase().trim();
+  const searchDigits = normalizePhone(search);
   const fromVal = document.getElementById("dateFrom").value;
   const toVal = document.getElementById("dateTo").value;
   const container = document.getElementById("orders-list");
+  const loadMoreWrap = document.getElementById("ordersLoadMoreWrap");
   container.innerHTML = "";
 
-  // Sort orders by date descending (newest first)
-  const orderIds = Object.keys(groupedOrders).reverse();
+  const validStatuses = new Set(["Pending", "Packed", "Dispatched", "Delivered", "Returned", "Cancelled"]);
 
-  let rendered = 0;
-  orderIds.forEach((id) => {
-    const order = groupedOrders[id];
+  // Sort newest first using parsed date & order index fallback
+  const filtered = Object.values(groupedOrders)
+    .reverse()
+    .filter((order) => {
+      if (activeTab !== "All" && order.delivery_status !== activeTab) return false;
+      if (activePayFilter !== "All" && order.payment_status !== activePayFilter) return false;
 
-    // Tab filter (delivery status)
-    if (activeTab !== "All" && order.delivery_status !== activeTab) return;
-
-    // Payment status filter
-    if (activePayFilter !== "All" && order.payment_status !== activePayFilter) return;
-
-    // Search filter
-    if (search) {
-      const haystack = `${order.order_id} ${order.customer_name} ${order.customer_phone}`.toLowerCase();
-      if (!haystack.includes(search)) return;
-    }
-    
-    // Date filter
-    const orderDate = parseOrderDate(order.date);
-    if (orderDate) {
-      if (fromVal) {
-        const fp = fromVal.split("-");
-        if (orderDate < new Date(fp[0], fp[1] - 1, fp[2])) return;
+      if (search) {
+        const haystack = `${order.order_id} ${order.customer_name} ${order.customer_phone} ${order.customer_address}`.toLowerCase();
+        const phoneMatch = searchDigits && searchDigits.length >= 4 && normalizePhone(order.customer_phone).includes(searchDigits);
+        if (!haystack.includes(search) && !phoneMatch) return false;
       }
-      if (toVal) {
-        const tp = toVal.split("-");
-        const toDate = new Date(tp[0], tp[1] - 1, tp[2], 23, 59, 59);
-        if (orderDate > toDate) return;
+
+      const orderDate = parseOrderDate(order.date);
+      if (orderDate) {
+        if (fromVal) {
+          const fp = fromVal.split("-").map(Number);
+          if (orderDate < new Date(fp[0], fp[1] - 1, fp[2])) return false;
+        }
+        if (toVal) {
+          const tp = toVal.split("-").map(Number);
+          if (orderDate > new Date(tp[0], tp[1] - 1, tp[2], 23, 59, 59)) return false;
+        }
+      } else if (fromVal || toVal) {
+        return false;
       }
-    }
+      return true;
+    });
 
-    // Format dates to look nice
-    const cleanDate = new Date(order.date).toLocaleDateString('en-GB') !== 'Invalid Date' 
-      ? new Date(order.date).toLocaleDateString('en-GB') 
-      : order.date;
-      
-    let cleanTime = order.time;
-    if (String(order.time).includes('T')) {
-      const timeObj = new Date(order.time);
-      if (!isNaN(timeObj.getTime())) {
-        cleanTime = timeObj.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-      }
-    }
+  if (filtered.length === 0) {
+    container.innerHTML = '<div class="no-data">No orders found</div>';
+    if (loadMoreWrap) loadMoreWrap.classList.add("hidden");
+    return;
+  }
 
-    const noteHtml = order.notes ? `<div style="font-size:12px;color:var(--danger);margin-top:8px;padding:6px 10px;background:rgba(239,68,68,0.08);border-radius:6px;border-left:3px solid var(--danger)"><i class="ri-sticky-note-line"></i> ${order.notes}</div>` : "";
+  const pageItems = filtered.slice(0, visibleOrdersLimit);
 
-    const itemCount = String(order.rows[0]?.serial || "").split(",").filter(s => s.trim()).length;
+  pageItems.forEach((order) => {
+    const cleanDate = formatDateDisplay(order.date);
+    const cleanTime = formatTimeDisplay(order.time);
+    const items = getOrderItems(order);
+    const itemCount = items.length;
+    const isInvalidStatus = !validStatuses.has(order.delivery_status);
+
+    const noteHtml = order.notes
+      ? `<div style="font-size:12px;color:var(--danger);margin-top:8px;padding:6px 10px;background:rgba(239,68,68,0.08);border-radius:6px;border-left:3px solid var(--danger)"><i class="ri-sticky-note-line"></i> ${escapeHtml(order.notes)}</div>`
+      : "";
+
+    const methodBadge = order.payment_method
+      ? `<span class="badge badge-default" style="font-size:10px;">${escapeHtml(order.payment_method)}</span>`
+      : "";
 
     const card = document.createElement("div");
     card.className = "order-accordion";
     card.style.cursor = "pointer";
-    card.onclick = () => openOrderDetail(id);
+    card.addEventListener("click", () => openOrderDetail(order.order_id));
+
     card.innerHTML = `
       <div class="order-accordion-header" style="cursor:pointer;">
-        <div class="accordion-left">
-          <div style="font-weight:600;color:var(--text)">${order.order_id}</div>
-          <div style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;flex-wrap:wrap;gap:2px"><i class="ri-user-line"></i> <span class="copyable-info" onclick="copyToClipboard('${escapeHtml(order.customer_name)}', 'Name', event)" title="Click to copy name">${escapeHtml(order.customer_name)}<i class="ri-file-copy-line copy-indicator"></i></span> · <span class="copyable-info" onclick="copyToClipboard('${escapeHtml(order.customer_phone)}', 'Phone', event)" title="Click to copy phone">${escapeHtml(order.customer_phone)}<i class="ri-file-copy-line copy-indicator"></i></span>${order.customer_address ? ' · ' + escapeHtml(order.customer_address) : ''}</div>
-          <div style="font-size:12px;color:var(--text-muted)">${cleanDate} · ${cleanTime} · ${itemCount} item${itemCount > 1 ? 's' : ''}</div>
+        <div class="accordion-left" style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-weight:700;color:var(--text)">${escapeHtml(order.order_id)}</span>
+            ${isInvalidStatus ? `<span class="badge badge-danger" style="font-size:10px;" title="Invalid delivery status in sheet — click Update to fix">Fix Status</span>` : ""}
+            ${order.updated_by ? `<span style="font-size:10px;color:var(--text-muted);"><i class="ri-user-edit-line"></i> ${escapeHtml(order.updated_by)}</span>` : ""}
+          </div>
+          <div style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;flex-wrap:wrap;gap:2px">
+            <i class="ri-user-line"></i>
+            <span class="copyable-info js-copy-name" title="Click to copy name">${escapeHtml(order.customer_name)}<i class="ri-file-copy-line copy-indicator"></i></span>
+            ·
+            <span class="copyable-info js-copy-phone" title="Click to copy phone">${escapeHtml(order.customer_phone)}<i class="ri-file-copy-line copy-indicator"></i></span>
+            ${order.customer_address ? " · " + escapeHtml(order.customer_address) : ""}
+          </div>
+          <div style="font-size:12px;color:var(--text-muted)">${escapeHtml(cleanDate)}${cleanTime ? " · " + escapeHtml(cleanTime) : ""} · ${itemCount} item${itemCount !== 1 ? "s" : ""}</div>
           ${noteHtml}
         </div>
         <div class="accordion-right">
+          <button class="btn-icon js-copy-courier" title="Copy Courier Info (Name, Phone, Address, COD)">
+            <i class="ri-clipboard-line"></i>
+          </button>
           <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
-            <div style="display:flex;gap:4px">
+            <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
               ${createBadge(order.delivery_status)}
               ${createBadge(order.payment_status)}
+              ${methodBadge}
             </div>
             <div style="font-weight:700;color:var(--text)">${formatCurrency(order.total)}</div>
-            ${order.payment_status === "Partial" ? `<div style="font-size:11px;color:var(--danger)">Due: ${formatCurrency(order.due_amount || 0)}</div>` : ""}
+            ${order.payment_status === "Partial" ? `<div style="font-size:11px;color:var(--danger)">Due: ${formatCurrency(order.due_amount || Math.max(0, order.total - (order.paid_amount || 0)))}</div>` : ""}
           </div>
           <i class="ri-arrow-right-s-line" style="font-size:20px;color:var(--text-muted)"></i>
         </div>
       </div>
     `;
+
+    card.querySelector(".js-copy-name")?.addEventListener("click", (e) => copyToClipboard(order.customer_name, "Name", e));
+    card.querySelector(".js-copy-phone")?.addEventListener("click", (e) => copyToClipboard(order.customer_phone, "Phone", e));
+    card.querySelector(".js-copy-courier")?.addEventListener("click", (e) => copyCourierInfo(order.order_id, e));
+
     container.appendChild(card);
-    rendered++;
   });
 
-  if (rendered === 0) {
-    container.innerHTML = '<div class="no-data">No orders found</div>';
+  if (loadMoreWrap) {
+    if (filtered.length > visibleOrdersLimit) {
+      loadMoreWrap.classList.remove("hidden");
+      loadMoreWrap.querySelector("button").textContent = `Show More (${filtered.length - visibleOrdersLimit} remaining)`;
+    } else {
+      loadMoreWrap.classList.add("hidden");
+    }
   }
 }
 
 // ─── Returns History Panel ────────────────────────────
 function toggleReturnsPanel() {
   const panel = document.getElementById("returns-history");
+  if (!panel) return;
   if (activeTab === "Returned") {
     panel.classList.remove("hidden");
     renderReturns();
@@ -383,10 +439,11 @@ function toggleReturnsPanel() {
 
 function renderReturns() {
   const container = document.getElementById("returns-list");
-  const search = document.getElementById("searchOrders").value.toLowerCase();
+  if (!container) return;
+  const search = document.getElementById("searchOrders").value.toLowerCase().trim();
   container.innerHTML = "";
 
-  const filtered = allReturns.filter(r => {
+  const filtered = allReturns.filter((r) => {
     if (!search) return true;
     const haystack = `${r.return_id} ${r.order_id} ${r.name} ${r.color} ${r.serial}`.toLowerCase();
     return haystack.includes(search);
@@ -395,12 +452,11 @@ function renderReturns() {
   document.getElementById("returnsCount").textContent = filtered.length;
 
   if (filtered.length === 0) {
-    container.innerHTML = '<div class="no-data">No returns found</div>';
+    container.innerHTML = '<div class="no-data">No return records logged yet</div>';
     return;
   }
 
-  // Newest first
-  filtered.reverse().forEach(ret => {
+  filtered.slice().reverse().forEach((ret) => {
     const isFull = ret.return_type === "Full Return";
     const spareBadge = !isFull ? createSpareBadge(ret.spare_status) : "";
     const card = document.createElement("div");
@@ -408,8 +464,8 @@ function renderReturns() {
     card.innerHTML = `
       <div class="order-card-header">
         <div>
-          <div class="order-id">${ret.return_id}</div>
-          <div class="order-date">${ret.return_date} · Order: ${ret.order_id}</div>
+          <div class="order-id">${escapeHtml(ret.return_id || "-")}</div>
+          <div class="order-date">${escapeHtml(formatDateDisplay(ret.return_date))} · Order: ${escapeHtml(ret.order_id || "-")}</div>
         </div>
         <div style="display:flex;gap:6px">
           ${isFull ? '<span class="badge badge-success">Full Return</span>' : '<span class="badge badge-warning">Damaged</span>'}
@@ -417,15 +473,15 @@ function renderReturns() {
         </div>
       </div>
       <div style="font-size:13px;color:var(--text-muted);margin-bottom:8px">
-        <strong>${ret.name}</strong> · ${ret.color} · Size ${ret.size} · Serial: ${ret.serial}
+        <strong>${escapeHtml(ret.name || "-")}</strong> · ${escapeHtml(ret.color || "-")} · Size ${escapeHtml(ret.size || "-")} · Serial: ${escapeHtml(ret.serial || "-")}
       </div>
       <div style="display:flex;gap:16px;font-size:13px;flex-wrap:wrap">
-        <span>Set: <strong>${ret.set_size}</strong></span>
-        <span>Broken: <strong style="color:${ret.broken_count > 0 ? 'var(--danger)' : 'var(--accent)'}">${ret.broken_count}</strong></span>
-        <span>Good: <strong style="color:var(--accent)">${ret.good_count}</strong></span>
-        <span>Action: <strong>${ret.action_taken}</strong></span>
+        <span>Set: <strong>${escapeHtml(ret.set_size || "-")}</strong></span>
+        <span>Broken: <strong style="color:${Number(ret.broken_count) > 0 ? "var(--danger)" : "var(--success)"}">${escapeHtml(ret.broken_count ?? 0)}</strong></span>
+        <span>Good: <strong style="color:var(--success)">${escapeHtml(ret.good_count ?? 0)}</strong></span>
+        <span>Action: <strong>${escapeHtml(ret.action_taken || "-")}</strong></span>
       </div>
-      ${ret.notes ? `<div style="font-size:12px;color:var(--text-muted);margin-top:6px;font-style:italic"><i class="ri-chat-3-line"></i> ${ret.notes}</div>` : ""}
+      ${ret.notes ? `<div style="font-size:12px;color:var(--text-muted);margin-top:6px;font-style:italic"><i class="ri-chat-3-line"></i> ${escapeHtml(ret.notes)}</div>` : ""}
     `;
     container.appendChild(card);
   });
@@ -439,17 +495,24 @@ function createSpareBadge(status) {
 
 // ─── Quick Status Update ────────────────────────────────
 async function quickUpdate(orderId, newStatus) {
+  if (isActionBusy) return;
+  isActionBusy = true;
   try {
     const result = await Api.updateOrder({ order_id: orderId, delivery_status: newStatus });
-    if (!result.success) throw new Error(result.error);
+    if (!result.success) throw new Error(result.error || "Update failed");
     showToast(`Order marked as ${newStatus}`, "success");
     if (groupedOrders[orderId]) {
       groupedOrders[orderId].delivery_status = newStatus;
-      groupedOrders[orderId].items.forEach((i) => (i.delivery_status = newStatus));
+      groupedOrders[orderId].updated_by = getOperatorName() || groupedOrders[orderId].updated_by;
+      groupedOrders[orderId].rows.forEach((r) => {
+        r.delivery_status = newStatus;
+      });
     }
     renderOrders();
   } catch (err) {
     showToast(err.message || "Update failed", "error");
+  } finally {
+    isActionBusy = false;
   }
 }
 
@@ -457,10 +520,11 @@ async function quickUpdate(orderId, newStatus) {
 function openPaymentModal(orderId) {
   const order = groupedOrders[orderId];
   if (!order) return;
+  const due = order.due_amount || Math.max(0, order.total - (order.paid_amount || 0));
   document.getElementById("payModalOrderId").value = orderId;
   document.getElementById("payModalTotal").textContent = formatCurrency(order.total);
   document.getElementById("payModalPrevPaid").textContent = formatCurrency(order.paid_amount || 0);
-  document.getElementById("payModalDue").textContent = formatCurrency(order.due_amount || (order.total - (order.paid_amount || 0)));
+  document.getElementById("payModalDue").textContent = formatCurrency(due);
   document.getElementById("payModalAmount").value = "";
   document.getElementById("payModalFull").checked = true;
   togglePayModalAmount();
@@ -491,14 +555,19 @@ async function confirmPayment() {
     newPayStatus = "Paid";
     newDueAmount = 0;
   } else {
-    const additionalPay = parseFloat(document.getElementById("payModalAmount").value) || 0;
-    if (additionalPay <= 0) return showToast("Enter a valid amount", "error");
+    const additionalPay = parseNumber(document.getElementById("payModalAmount").value, 0);
+    if (additionalPay <= 0) return showToast("Enter a valid positive amount", "error");
+    const maxRemaining = Math.max(0, order.total - (order.paid_amount || 0));
+    if (additionalPay > maxRemaining) {
+      return showToast(`Amount exceeds due (${formatCurrency(maxRemaining)})`, "error");
+    }
     newPaidAmount = (order.paid_amount || 0) + additionalPay;
     newDueAmount = Math.max(0, order.total - newPaidAmount);
     newPayStatus = newDueAmount <= 0 ? "Paid" : "Partial";
   }
 
-  document.getElementById("confirmPayBtn").disabled = true;
+  const btn = document.getElementById("confirmPayBtn");
+  btn.disabled = true;
   try {
     const result = await Api.updateOrder({
       order_id: orderId,
@@ -506,24 +575,22 @@ async function confirmPayment() {
       paid_amount: newPaidAmount,
       due_amount: newDueAmount,
     });
-    if (!result.success) throw new Error(result.error);
+    if (!result.success) throw new Error(result.error || "Payment update failed");
     showToast(`Payment updated to ${newPayStatus}`, "success");
-    if (groupedOrders[orderId]) {
-      groupedOrders[orderId].payment_status = newPayStatus;
-      groupedOrders[orderId].paid_amount = newPaidAmount;
-      groupedOrders[orderId].due_amount = newDueAmount;
-      groupedOrders[orderId].rows.forEach((i) => {
-        i.payment_status = newPayStatus;
-        i.paid_amount = newPaidAmount;
-        i.due_amount = newDueAmount;
-      });
-    }
+    order.payment_status = newPayStatus;
+    order.paid_amount = newPaidAmount;
+    order.due_amount = newDueAmount;
+    order.rows.forEach((r) => {
+      r.payment_status = newPayStatus;
+      r.paid_amount = newPaidAmount;
+      r.due_amount = newDueAmount;
+    });
     closePaymentModal();
     renderOrders();
   } catch (err) {
     showToast(err.message || "Payment update failed", "error");
   } finally {
-    document.getElementById("confirmPayBtn").disabled = false;
+    btn.disabled = false;
   }
 }
 
@@ -532,9 +599,13 @@ function openUpdateModal(orderId) {
   const order = groupedOrders[orderId];
   if (!order) return;
   document.getElementById("updateOrderId").value = orderId;
-  document.getElementById("updateDelivery").value = order.delivery_status;
-  document.getElementById("updatePayStatus").value = order.payment_status;
-  document.getElementById("updateNotes").value = order.notes;
+  const validDel = ["Pending", "Packed", "Dispatched", "Delivered", "Returned", "Cancelled"];
+  document.getElementById("updateDelivery").value = validDel.includes(order.delivery_status)
+    ? order.delivery_status
+    : "Pending";
+  document.getElementById("updatePayStatus").value = order.payment_status || "Unpaid";
+  document.getElementById("updatePayMethod").value = order.payment_method || "COD";
+  document.getElementById("updateNotes").value = order.notes || "";
   document.getElementById("updateModal").classList.add("open");
 }
 
@@ -544,35 +615,60 @@ function closeUpdateModal() {
 
 async function saveUpdate() {
   const orderId = document.getElementById("updateOrderId").value;
+  const order = groupedOrders[orderId];
+  if (!order) return;
+
+  const newDel = document.getElementById("updateDelivery").value;
+  const newPayStatus = document.getElementById("updatePayStatus").value;
+  const newPayMethod = document.getElementById("updatePayMethod").value;
+  const newNotes = document.getElementById("updateNotes").value.trim();
+
+  // Keep paid/due consistent when manually flipping payment status
   const payload = {
     order_id: orderId,
-    delivery_status: document.getElementById("updateDelivery").value,
-    payment_status: document.getElementById("updatePayStatus").value,
-    payment_method: document.getElementById("updatePayMethod").value,
-    notes: document.getElementById("updateNotes").value,
+    delivery_status: newDel,
+    payment_status: newPayStatus,
+    payment_method: newPayMethod,
+    notes: newNotes,
   };
+  if (newPayStatus === "Paid") {
+    payload.paid_amount = order.total;
+    payload.due_amount = 0;
+  } else if (newPayStatus === "Unpaid") {
+    payload.paid_amount = 0;
+    payload.due_amount = order.total;
+  }
 
-  document.getElementById("saveUpdateBtn").disabled = true;
+  const btn = document.getElementById("saveUpdateBtn");
+  btn.disabled = true;
   try {
-    const result = await Api.updateOrder(payload);
-    if (!result.success) throw new Error(result.error);
-    showToast("Order updated", "success");
-    // Update local state
-    if (groupedOrders[orderId]) {
-      Object.assign(groupedOrders[orderId], payload);
-      groupedOrders[orderId].rows.forEach((i) => Object.assign(i, payload));
+    // Route Cancelled through cancelOrder so inventory/customer stats reverse properly
+    let result;
+    if (newDel === "Cancelled" && order.delivery_status !== "Cancelled") {
+      result = await Api.cancelOrder({ order_id: orderId });
+      if (result && result.error && /invalid/i.test(result.error)) {
+        result = await Api.updateOrder(payload);
+      } else if (result && result.success) {
+        await Api.updateOrder(payload);
+      }
+    } else {
+      result = await Api.updateOrder(payload);
     }
+
+    if (!result || !result.success) throw new Error(result?.error || "Update failed");
+    showToast("Order updated", "success");
+    Object.assign(order, payload);
+    order.rows.forEach((r) => Object.assign(r, payload));
     closeUpdateModal();
     renderOrders();
   } catch (err) {
     showToast(err.message || "Update failed", "error");
   } finally {
-    document.getElementById("saveUpdateBtn").disabled = false;
+    btn.disabled = false;
   }
 }
 
 // ─── Return Management ──────────────────────────────────
-let pendingRebuild = null;
 let returnMaxQty = 0;
 
 function openReturnModal(orderId, serial, name, color, size, unitPrice, qty) {
@@ -594,25 +690,23 @@ function openReturnModal(orderId, serial, name, color, size, unitPrice, qty) {
   }
   unitPriceInput.value = unitPrice;
 
-  const invItem = inventoryCache.find(i => String(i.SERIAL) === String(serial));
-  const setSize = invItem ? (parseInt(invItem["CHURI IN A SET"]) || 12) : 12;
-  const setPrice = parseFloat(unitPrice) * setSize;
+  const invItem = findInventoryMatch(inventoryCache, serial, name, color, size);
+  const setSize = invItem ? (parseInt(invItem["CHURI IN A SET"], 10) || 12) : 12;
+  const setPrice = parseNumber(unitPrice, 0) * setSize;
 
-  // Validate qty — fallback to inventory set size if order data is corrupted
-  let parsedQty = parseInt(qty) || 0;
-  if (parsedQty <= 0 || parsedQty > 500) {
-    parsedQty = setSize;
-  }
+  let parsedQty = parseInt(qty, 10) || 0;
+  if (parsedQty <= 0 || parsedQty > 500) parsedQty = setSize;
   returnMaxQty = parsedQty;
+
   document.getElementById("returnTotalCount").value = returnMaxQty;
   document.getElementById("returnBrokenCount").value = "0";
   document.getElementById("returnNotes").value = "";
   document.getElementById("returnPreview").style.display = "none";
 
   document.getElementById("returnItemInfo").innerHTML = `
-    <strong>${orderId}</strong> — ${name} · ${color} · Size ${size}<br>
-    <span style="color:var(--text-muted)">Customer: ${order.customer_name} · ${order.customer_phone}${order.customer_address ? ' · ' + order.customer_address : ''}</span><br>
-    <span style="color:var(--accent);font-weight:600">Set Price: ৳${formatCurrency(setPrice)}</span>
+    <strong>${escapeHtml(orderId)}</strong> — ${escapeHtml(name)} · ${escapeHtml(color)} · Size ${escapeHtml(size)}<br>
+    <span style="color:var(--text-muted)">Customer: ${escapeHtml(order.customer_name)} · ${escapeHtml(order.customer_phone)}${order.customer_address ? " · " + escapeHtml(order.customer_address) : ""}</span><br>
+    <span style="color:var(--accent);font-weight:600">Set Price: ${formatCurrency(setPrice)} (${setSize} pcs/set)</span>
   `;
 
   updateReturnPreview();
@@ -621,27 +715,26 @@ function openReturnModal(orderId, serial, name, color, size, unitPrice, qty) {
 
 function adjustReturnQty(delta) {
   const input = document.getElementById("returnTotalCount");
-  const newVal = Math.max(1, Math.min(returnMaxQty, (parseInt(input.value) || 0) + delta));
+  const newVal = Math.max(1, Math.min(returnMaxQty, (parseInt(input.value, 10) || 0) + delta));
   input.value = newVal;
-  // Ensure damaged doesn't exceed total
   const brokenInput = document.getElementById("returnBrokenCount");
-  if (parseInt(brokenInput.value) > newVal) brokenInput.value = newVal;
+  if ((parseInt(brokenInput.value, 10) || 0) > newVal) brokenInput.value = newVal;
   updateReturnPreview();
 }
 
 function adjustDamagedQty(delta) {
-  const totalCount = parseInt(document.getElementById("returnTotalCount").value) || 0;
+  const totalCount = parseInt(document.getElementById("returnTotalCount").value, 10) || 0;
   const input = document.getElementById("returnBrokenCount");
-  const newVal = Math.max(0, Math.min(totalCount, (parseInt(input.value) || 0) + delta));
+  const newVal = Math.max(0, Math.min(totalCount, (parseInt(input.value, 10) || 0) + delta));
   input.value = newVal;
   updateReturnPreview();
 }
 
 function updateReturnPreview() {
-  const totalReturning = parseInt(document.getElementById("returnTotalCount").value) || 0;
-  const broken = parseInt(document.getElementById("returnBrokenCount").value) || 0;
+  const totalReturning = parseInt(document.getElementById("returnTotalCount").value, 10) || 0;
+  const broken = parseInt(document.getElementById("returnBrokenCount").value, 10) || 0;
   const good = Math.max(0, totalReturning - broken);
-  const unitPrice = parseFloat(document.getElementById("returnUnitPrice")?.value) || 0;
+  const unitPrice = parseNumber(document.getElementById("returnUnitPrice")?.value, 0);
   const preview = document.getElementById("returnPreview");
 
   document.getElementById("returnGoodDisplay").textContent = good;
@@ -650,19 +743,17 @@ function updateReturnPreview() {
   if (totalReturning > 0) {
     preview.style.display = "block";
     preview.style.background = "rgba(59, 130, 246, 0.1)";
-    preview.style.color = "#3b82f6";
-    preview.innerHTML = `<strong>Refund: ৳${formatCurrency(totalReturning * unitPrice)}</strong> — ${good} good + ${broken} damaged`;
+    preview.style.color = "var(--info)";
+    preview.innerHTML = `<strong>Refund: ${formatCurrency(totalReturning * unitPrice)}</strong> — ${good} good + ${broken} damaged`;
     document.getElementById("confirmReturnBtn").disabled = false;
   } else {
     preview.style.display = "none";
     document.getElementById("confirmReturnBtn").disabled = true;
   }
 
-  // Wire live input events
-  document.getElementById("returnTotalCount").oninput = () => { adjustReturnQty(0); };
-  document.getElementById("returnBrokenCount").oninput = () => { adjustDamagedQty(0); };
+  document.getElementById("returnTotalCount").oninput = () => adjustReturnQty(0);
+  document.getElementById("returnBrokenCount").oninput = () => adjustDamagedQty(0);
 }
-
 
 function closeReturnModal() {
   document.getElementById("returnModal").classList.remove("open");
@@ -673,8 +764,8 @@ async function confirmReturn() {
   btn.disabled = true;
   btn.innerHTML = '<div class="spinner" style="width:18px;height:18px;margin:0 auto"></div>';
 
-  const totalReturning = parseInt(document.getElementById("returnTotalCount").value) || 0;
-  const brokenCount = parseInt(document.getElementById("returnBrokenCount").value) || 0;
+  const totalReturning = parseInt(document.getElementById("returnTotalCount").value, 10) || 0;
+  const brokenCount = parseInt(document.getElementById("returnBrokenCount").value, 10) || 0;
   const goodCount = Math.max(0, totalReturning - brokenCount);
 
   const payload = {
@@ -683,10 +774,10 @@ async function confirmReturn() {
     name: document.getElementById("returnName").value,
     color: document.getElementById("returnColor").value,
     size: document.getElementById("returnSize").value,
-    unit_price: parseFloat(document.getElementById("returnUnitPrice").value) || 0,
+    unit_price: parseNumber(document.getElementById("returnUnitPrice").value, 0),
     good_count: goodCount,
     broken_count: brokenCount,
-    notes: document.getElementById("returnNotes").value,
+    notes: document.getElementById("returnNotes").value.trim(),
   };
 
   try {
@@ -701,11 +792,6 @@ async function confirmReturn() {
 
     closeReturnModal();
     await loadOrders();
-
-    try {
-        inventory = await Api.getInventory();
-    } catch(e) {}
-
   } catch (err) {
     showToast(err.message || "Return failed", "error");
   } finally {
@@ -714,87 +800,101 @@ async function confirmReturn() {
   }
 }
 
-// ─── Automated Invoice Printing ───────────────────────
+// ─── Rebuild Banner Stubs (for backend support) ─────────
+function dismissRebuild() {
+  const banner = document.getElementById("rebuildBanner");
+  if (banner) banner.style.display = "none";
+}
+
+// ─── Automated Invoice Printing ─────────────────────────
 function printOrder(id) {
   const order = groupedOrders[id];
   if (!order) return;
 
-  const printWindow = window.open('', '_blank');
-  
-  let itemsHtml = '';
-  order.rows.forEach(row => {
-    const qty = parseInt(row.quantity) || 1;
-    const price = parseFloat(row.unit_price) || 0;
-    const match = inventoryCache.find(i => String(i.SERIAL) === String(row.serial));
-    const setSize = match ? (parseInt(match["CHURI IN A SET"]) || 12) : 12;
-    
-    const sets = Math.floor(qty / setSize);
-    const pieces = qty % setSize;
-    let qtyDisplay = '';
-    if (sets > 0) qtyDisplay += `${sets} Set${sets > 1 ? 's' : ''}`;
-    if (pieces > 0) qtyDisplay += (sets > 0 ? ' + ' : '') + `${pieces} Pcs`;
-    if (!qtyDisplay) qtyDisplay = `${qty} Pcs`;
+  const printWindow = window.open("", "_blank");
+  if (!printWindow) {
+    showToast("Popup blocked — please allow popups to print", "warning");
+    return;
+  }
 
-    itemsHtml += `
-      <tr>
-        <td style="padding: 8px; border-bottom: 1px solid #ddd;">${row.category} - ${row.color} (Size ${row.size})</td>
-        <td style="padding: 8px; border-bottom: 1px solid #ddd; text-align: center;">${qtyDisplay}</td>
-        <td style="padding: 8px; border-bottom: 1px solid #ddd; text-align: right;">৳${formatCurrency(price * qty)}</td>
-      </tr>
-    `;
-  });
+  const items = getOrderItems(order);
+  const deliveryFee = inferDeliveryFee(order);
+  const subtotal = order.subtotal || items.reduce((s, it) => s + it.lineTotal, 0);
+
+  const itemsHtml = items.length > 0
+    ? items.map((it) => {
+        const sets = Math.floor(it.quantity / it.setSize);
+        const pcs = it.quantity % it.setSize;
+        let qtyDisplay = "";
+        if (sets > 0) qtyDisplay += `${sets} Set${sets > 1 ? "s" : ""}`;
+        if (pcs > 0) qtyDisplay += (sets > 0 ? " + " : "") + `${pcs} Pcs`;
+        if (!qtyDisplay) qtyDisplay = `${it.quantity} Pcs`;
+
+        const title = `${it.category}${it.match?.Design ? ` (${it.match.Design})` : ""} - ${it.color} (Size ${it.size})`;
+        return `
+          <tr>
+            <td style="padding:8px;border-bottom:1px solid #ddd;">${escapeHtml(title)}</td>
+            <td style="padding:8px;border-bottom:1px solid #ddd;text-align:center;">${escapeHtml(qtyDisplay)}</td>
+            <td style="padding:8px;border-bottom:1px solid #ddd;text-align:right;">${formatCurrency(it.lineTotal)}</td>
+          </tr>
+        `;
+      }).join("")
+    : `<tr><td colspan="3" style="padding:8px;text-align:center;color:#666;">Order items unavailable</td></tr>`;
+
+  const paid = order.paid_amount || 0;
+  const due = order.due_amount !== undefined ? order.due_amount : Math.max(0, order.total - paid);
 
   const html = `
     <!DOCTYPE html>
     <html>
     <head>
-      <title>Invoice ${order.order_id}</title>
+      <title>Invoice ${escapeHtml(order.order_id)}</title>
       <style>
         body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; padding: 20px; color: #000; }
         .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 20px; }
         .header h1 { margin: 0; font-size: 24px; letter-spacing: 2px; }
-        .details { margin-bottom: 20px; font-size: 14px; }
-        .details strong { width: 100px; display: inline-block; }
+        .details { margin-bottom: 20px; font-size: 14px; line-height: 1.6; }
+        .details strong { width: 95px; display: inline-block; }
         table { width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 14px; }
         th { background: #f5f5f5; padding: 10px 8px; text-align: left; border-bottom: 2px solid #000; }
-        .totals { float: right; width: 300px; font-size: 14px; }
+        .totals { margin-left: auto; width: 280px; font-size: 14px; }
         .totals-row { display: flex; justify-content: space-between; padding: 4px 0; }
-        .totals-row.grand { font-size: 18px; font-weight: bold; border-top: 2px solid #000; padding-top: 8px; }
+        .totals-row.grand { font-size: 18px; font-weight: bold; border-top: 2px solid #000; padding-top: 8px; margin-top: 4px; }
+        .note { margin-top: 16px; padding: 10px; border: 1px dashed #aaa; font-size: 12px; clear: both; }
       </style>
     </head>
-    <body onload="window.print(); window.close();">
+    <body onload="window.print();">
       <div class="header">
         <h1>MIHIRA</h1>
-        <p style="margin: 4px 0 0; font-size: 12px; color: #555;">Point of Sale Receipt</p>
+        <p style="margin:4px 0 0;font-size:12px;color:#555;">Order Invoice / Receipt</p>
       </div>
-      
       <div class="details">
-        <p><strong>Order ID:</strong> ${order.order_id}</p>
-        <p><strong>Date:</strong> ${order.date} ${order.time}</p>
-        <p><strong>Customer:</strong> ${order.customer_name}</p>
-        <p><strong>Phone:</strong> ${order.customer_phone}</p>
-        ${order.customer_address ? `<p><strong>Address:</strong> ${order.customer_address}</p>` : ''}
+        <div><strong>Order ID:</strong> ${escapeHtml(order.order_id)}</div>
+        <div><strong>Date:</strong> ${escapeHtml(formatDateDisplay(order.date))} ${escapeHtml(formatTimeDisplay(order.time))}</div>
+        <div><strong>Customer:</strong> ${escapeHtml(order.customer_name)}</div>
+        <div><strong>Phone:</strong> ${escapeHtml(order.customer_phone)}</div>
+        ${order.customer_address ? `<div><strong>Address:</strong> ${escapeHtml(order.customer_address)}</div>` : ""}
+        ${order.payment_method ? `<div><strong>Method:</strong> ${escapeHtml(order.payment_method)}</div>` : ""}
       </div>
-
       <table>
         <thead>
           <tr>
             <th>Item</th>
-            <th style="text-align: center;">Qty</th>
-            <th style="text-align: right;">Total</th>
+            <th style="text-align:center;">Qty</th>
+            <th style="text-align:right;">Total</th>
           </tr>
         </thead>
-        <tbody>
-          ${itemsHtml}
-        </tbody>
+        <tbody>${itemsHtml}</tbody>
       </table>
-
       <div class="totals">
-        ${order.discount ? `<div class="totals-row"><span>Discount:</span><span>${order.discount}</span></div>` : ''}
-        <div class="totals-row grand"><span>Total:</span><span>৳${order.total}</span></div>
-        <div class="totals-row"><span>Paid:</span><span>৳${order.paid_amount || 0}</span></div>
-        <div class="totals-row"><span>Due:</span><span>৳${order.due_amount || 0}</span></div>
+        <div class="totals-row"><span>Subtotal:</span><span>${formatCurrency(subtotal)}</span></div>
+        ${deliveryFee > 0 ? `<div class="totals-row"><span>Delivery Fee:</span><span>${formatCurrency(deliveryFee)}</span></div>` : ""}
+        ${order.discount ? `<div class="totals-row"><span>Discount:</span><span>-${escapeHtml(order.discount)}</span></div>` : ""}
+        <div class="totals-row grand"><span>Total:</span><span>${formatCurrency(order.total)}</span></div>
+        <div class="totals-row"><span>Paid:</span><span>${formatCurrency(paid)}</span></div>
+        <div class="totals-row"><span>Due:</span><span>${formatCurrency(due)}</span></div>
       </div>
+      ${order.notes ? `<div class="note"><strong>Note:</strong> ${escapeHtml(order.notes)}</div>` : ""}
     </body>
     </html>
   `;
@@ -808,100 +908,131 @@ function openOrderDetail(orderId) {
   const order = groupedOrders[orderId];
   if (!order) return;
 
-  const cleanDate = new Date(order.date).toLocaleDateString('en-GB') !== 'Invalid Date'
-    ? new Date(order.date).toLocaleDateString('en-GB') : order.date;
-  let cleanTime = order.time;
-  if (String(order.time).includes('T')) {
-    const timeObj = new Date(order.time);
-    if (!isNaN(timeObj.getTime())) {
-      cleanTime = timeObj.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
-    }
-  }
+  const cleanDate = formatDateDisplay(order.date);
+  const cleanTime = formatTimeDisplay(order.time);
+  const waPhone = normalizePhone(order.customer_phone);
+  const waHref = waPhone && waPhone.startsWith("01") ? `https://wa.me/88${waPhone}` : "";
 
   document.getElementById("detailOrderId").textContent = order.order_id;
-  document.getElementById("detailOrderMeta").textContent = `${cleanDate} · ${cleanTime}`;
+  document.getElementById("detailOrderMeta").textContent =
+    `${cleanDate}${cleanTime ? " · " + cleanTime : ""}${order.updated_by ? " · Updated by " + order.updated_by : ""}`;
+
   document.getElementById("detailCustomerInfo").innerHTML = `
-    <div style="display:flex;flex-direction:column;gap:10px;padding:14px;background:rgba(201,168,130,0.06);border:1px solid rgba(201,168,130,0.12);border-radius:10px;">
+    <div style="display:flex;flex-direction:column;gap:10px;padding:14px;background:rgba(201,168,130,0.06);border:1px solid rgba(201,168,130,0.18);border-radius:10px;width:100%;">
       <div style="display:flex;align-items:center;gap:10px;">
         <div style="width:40px;height:40px;border-radius:50%;background:rgba(201,168,130,0.15);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
           <i class="ri-user-3-line" style="font-size:20px;color:var(--primary);"></i>
         </div>
-        <div style="flex:1;">
-          <div style="display:flex;align-items:center;gap:6px;">
-            <span style="font-size:17px;font-weight:700;color:var(--text);letter-spacing:0.3px;">${escapeHtml(order.customer_name)}</span>
-            <span class="copyable-info" onclick="copyToClipboard('${escapeHtml(order.customer_name)}', 'Name', event)" title="Copy name" style="padding:4px 8px;border-radius:6px;background:rgba(201,168,130,0.1);cursor:pointer;">
+        <div style="flex:1;min-width:0;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span style="font-size:17px;font-weight:700;color:var(--text);">${escapeHtml(order.customer_name)}</span>
+            <span class="copyable-info" id="detailCopyName" title="Copy name" style="padding:4px 8px;border-radius:6px;background:rgba(201,168,130,0.12);">
               <i class="ri-file-copy-line" style="font-size:14px;color:var(--accent);"></i>
             </span>
           </div>
-          <div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
-            <a href="tel:${escapeHtml(order.customer_phone)}" style="font-size:14px;color:var(--primary);text-decoration:none;font-weight:500;">
+          <div style="display:flex;align-items:center;gap:8px;margin-top:4px;flex-wrap:wrap;">
+            <a href="tel:${escapeHtml(order.customer_phone)}" style="font-size:14px;color:var(--primary);text-decoration:none;font-weight:600;">
               <i class="ri-phone-line" style="font-size:13px;"></i> ${escapeHtml(order.customer_phone)}
             </a>
-            <span class="copyable-info" onclick="copyToClipboard('${escapeHtml(order.customer_phone)}', 'Phone', event)" title="Copy phone" style="padding:4px 8px;border-radius:6px;background:rgba(201,168,130,0.1);cursor:pointer;">
+            <span class="copyable-info" id="detailCopyPhone" title="Copy phone" style="padding:4px 8px;border-radius:6px;background:rgba(201,168,130,0.12);">
               <i class="ri-file-copy-line" style="font-size:14px;color:var(--accent);"></i>
             </span>
+            ${waHref ? `<a href="${waHref}" target="_blank" rel="noopener" style="font-size:12px;color:#10b981;text-decoration:none;font-weight:600;display:inline-flex;align-items:center;gap:3px;"><i class="ri-whatsapp-line"></i> WhatsApp</a>` : ""}
           </div>
         </div>
       </div>
       ${order.customer_address ? `
-        <div style="display:flex;align-items:flex-start;gap:8px;padding-top:8px;border-top:1px dashed rgba(201,168,130,0.15);">
+        <div style="display:flex;align-items:flex-start;gap:8px;padding-top:8px;border-top:1px dashed rgba(201,168,130,0.2);">
           <i class="ri-map-pin-2-line" style="font-size:16px;color:var(--warning);margin-top:1px;flex-shrink:0;"></i>
-          <span style="font-size:13px;color:var(--text-muted);line-height:1.5;">${escapeHtml(order.customer_address)}</span>
+          <span style="font-size:13px;color:var(--text-muted);line-height:1.5;flex:1;">${escapeHtml(order.customer_address)}</span>
+          <span class="copyable-info" id="detailCopyAddress" title="Copy address" style="padding:3px 6px;border-radius:6px;background:rgba(201,168,130,0.12);">
+            <i class="ri-file-copy-line" style="font-size:13px;color:var(--accent);"></i>
+          </span>
         </div>
-      ` : ''}
+      ` : ""}
+      <div style="display:flex;justify-content:flex-end;">
+        <button class="btn btn-outline" id="detailCopyCourierBtn" style="padding:6px 12px;font-size:12px;">
+          <i class="ri-clipboard-line"></i> Copy for Courier
+        </button>
+      </div>
     </div>
   `;
-  document.getElementById("detailBadges").innerHTML = createBadge(order.delivery_status) + createBadge(order.payment_status);
 
-  // Build item cards
-  document.getElementById("detailItemsList").innerHTML = buildDetailItemCards(order);
+  document.getElementById("detailCopyName")?.addEventListener("click", (e) => copyToClipboard(order.customer_name, "Name", e));
+  document.getElementById("detailCopyPhone")?.addEventListener("click", (e) => copyToClipboard(order.customer_phone, "Phone", e));
+  document.getElementById("detailCopyAddress")?.addEventListener("click", (e) => copyToClipboard(order.customer_address, "Address", e));
+  document.getElementById("detailCopyCourierBtn")?.addEventListener("click", (e) => copyCourierInfo(order.order_id, e));
+
+  document.getElementById("detailBadges").innerHTML =
+    createBadge(order.delivery_status) +
+    createBadge(order.payment_status) +
+    (order.payment_method ? `<span class="badge badge-default">${escapeHtml(order.payment_method)}</span>` : "");
+
+  // Items
+  const itemsListEl = document.getElementById("detailItemsList");
+  itemsListEl.innerHTML = buildDetailItemCards(order);
+  itemsListEl.querySelectorAll(".js-return-item-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      closeOrderDetail();
+      openReturnModal(
+        btn.dataset.orderId,
+        btn.dataset.serial,
+        btn.dataset.name,
+        btn.dataset.color,
+        btn.dataset.size,
+        btn.dataset.unitPrice,
+        btn.dataset.qty
+      );
+    });
+  });
 
   // Notes
   const notesSection = document.getElementById("detailNotesSection");
   if (order.notes) {
     notesSection.style.display = "block";
-    document.getElementById("detailNotes").innerHTML = `<i class="ri-sticky-note-line"></i> ${order.notes}`;
+    document.getElementById("detailNotes").innerHTML = `<i class="ri-sticky-note-line"></i> ${escapeHtml(order.notes)}`;
   } else {
     notesSection.style.display = "none";
   }
 
   // Financials
+  const deliveryFee = inferDeliveryFee(order);
   const paidAmt = order.paid_amount || 0;
-  const dueAmt = order.due_amount || (order.total - paidAmt);
+  const dueAmt = order.due_amount !== undefined ? order.due_amount : Math.max(0, order.total - paidAmt);
   document.getElementById("detailFinancials").innerHTML = `
-    ${order.discount ? `<div style="display:flex;justify-content:space-between;"><span>Discount</span><span style="color:var(--accent)">${order.discount}</span></div>` : ""}
-    ${order.payment_status === "Partial" ? `
-      <div style="display:flex;justify-content:space-between;"><span>Paid</span><span style="color:var(--accent)">${formatCurrency(paidAmt)}</span></div>
-      <div style="display:flex;justify-content:space-between;"><span>Due</span><span style="color:var(--danger)">${formatCurrency(dueAmt)}</span></div>
+    <div style="display:flex;justify-content:space-between;"><span>Subtotal</span><span>${formatCurrency(order.subtotal || order.total)}</span></div>
+    ${deliveryFee > 0 ? `<div style="display:flex;justify-content:space-between;"><span>Delivery Fee</span><span>${formatCurrency(deliveryFee)}</span></div>` : ""}
+    ${order.discount ? `<div style="display:flex;justify-content:space-between;"><span>Discount</span><span style="color:var(--accent)">-${escapeHtml(order.discount)}</span></div>` : ""}
+    ${paidAmt > 0 || dueAmt > 0 ? `
+      <div style="display:flex;justify-content:space-between;"><span>Paid</span><span style="color:var(--success)">${formatCurrency(paidAmt)}</span></div>
+      <div style="display:flex;justify-content:space-between;"><span>Due</span><span style="color:${dueAmt > 0 ? "var(--danger)" : "var(--success)"}">${formatCurrency(dueAmt)}</span></div>
     ` : ""}
-    <div style="display:flex;justify-content:space-between;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);font-size:18px;font-weight:700;">
+    <div style="display:flex;justify-content:space-between;padding-top:6px;border-top:1px solid var(--border);font-size:18px;font-weight:700;">
       <span>Total</span><span>${formatCurrency(order.total)}</span>
     </div>
   `;
 
   // Actions
   const id = order.order_id;
-  let actionsHtml = `<button class="btn btn-outline" style="flex:1;border:1px solid var(--border);background:transparent;color:var(--text)" onclick="closeOrderDetail();printOrder('${id}')"><i class="ri-printer-line"></i> Print</button>`;
+  let actionsHtml = `<button class="btn btn-outline" style="flex:1" onclick="closeOrderDetail();printOrder('${escapeHtml(id)}')"><i class="ri-printer-line"></i> Print</button>`;
   if (order.delivery_status === "Pending") {
-    actionsHtml += `<button class="btn btn-info" style="flex:1" onclick="closeOrderDetail();quickUpdate('${id}','Packed')"><i class="ri-inbox-archive-line"></i> Pack</button>`;
+    actionsHtml += `<button class="btn btn-info" style="flex:1" onclick="closeOrderDetail();quickUpdate('${escapeHtml(id)}','Packed')"><i class="ri-inbox-archive-line"></i> Pack</button>`;
   }
   if (order.delivery_status === "Packed") {
-    actionsHtml += `<button class="btn btn-warning" style="flex:1" onclick="closeOrderDetail();quickUpdate('${id}','Dispatched')"><i class="ri-truck-line"></i> Dispatch</button>`;
+    actionsHtml += `<button class="btn btn-warning" style="flex:1" onclick="closeOrderDetail();quickUpdate('${escapeHtml(id)}','Dispatched')"><i class="ri-truck-line"></i> Dispatch</button>`;
   }
   if (order.delivery_status === "Dispatched") {
-    actionsHtml += `<button class="btn btn-info" style="flex:1" onclick="closeOrderDetail();quickUpdate('${id}','Delivered')"><i class="ri-check-line"></i> Delivered</button>`;
+    actionsHtml += `<button class="btn btn-success" style="flex:1" onclick="closeOrderDetail();quickUpdate('${escapeHtml(id)}','Delivered')"><i class="ri-check-line"></i> Delivered</button>`;
   }
   if (order.payment_status !== "Paid") {
-    actionsHtml += `<button class="btn btn-success" style="flex:1" onclick="closeOrderDetail();openPaymentModal('${id}')"><i class="ri-money-dollar-circle-line"></i> Pay</button>`;
+    actionsHtml += `<button class="btn btn-success" style="flex:1" onclick="closeOrderDetail();openPaymentModal('${escapeHtml(id)}')"><i class="ri-money-dollar-circle-line"></i> Pay</button>`;
   }
-  // Edit Products — only for Pending or Packed orders
   if (order.delivery_status === "Pending" || order.delivery_status === "Packed") {
-    actionsHtml += `<button class="btn btn-outline" style="flex:1;border:1px solid var(--info);background:transparent;color:var(--info)" onclick="closeOrderDetail();openEditOrderModal('${id}')"><i class="ri-edit-line"></i> Edit</button>`;
+    actionsHtml += `<button class="btn btn-outline" style="flex:1;border-color:var(--info);color:var(--info)" onclick="closeOrderDetail();openEditOrderModal('${escapeHtml(id)}')"><i class="ri-edit-line"></i> Edit</button>`;
   }
-  actionsHtml += `<button class="btn btn-outline" style="flex:1;border:1px solid var(--border);background:transparent;color:var(--text)" onclick="closeOrderDetail();openUpdateModal('${id}')"><i class="ri-settings-4-line"></i> Update</button>`;
-  // Cancel Order — only for non-delivered, non-cancelled orders
+  actionsHtml += `<button class="btn btn-outline" style="flex:1" onclick="closeOrderDetail();openUpdateModal('${escapeHtml(id)}')"><i class="ri-settings-4-line"></i> Update</button>`;
   if (order.delivery_status !== "Delivered" && order.delivery_status !== "Cancelled" && order.delivery_status !== "Returned") {
-    actionsHtml += `<button class="btn btn-danger" style="flex:1" onclick="closeOrderDetail();cancelOrder('${id}')"><i class="ri-close-circle-line"></i> Cancel</button>`;
+    actionsHtml += `<button class="btn btn-danger" style="flex:1" onclick="closeOrderDetail();cancelOrder('${escapeHtml(id)}')"><i class="ri-close-circle-line"></i> Cancel</button>`;
   }
   document.getElementById("detailActions").innerHTML = actionsHtml;
 
@@ -913,75 +1044,76 @@ function closeOrderDetail() {
 }
 
 function buildDetailItemCards(order) {
-  const firstRow = order.rows[0];
-  const serials = safeStr(firstRow.serial).split(",").map(s => s.trim());
-  const categories = safeStr(firstRow.category).split(",").map(s => s.trim());
-  const colors = safeStr(firstRow.color).split(",").map(s => s.trim());
-  const sizes = safeStr(firstRow.size).split(",").map(s => s.trim());
-  const quantities = safeStr(firstRow.quantity).split(",").map(s => s.trim());
-  const unitPrices = safeStr(firstRow.unit_price).split(",").map(s => s.trim());
+  const items = getOrderItems(order);
+  if (items.length === 0) {
+    return '<div class="no-data" style="padding:16px;">No line items found for this order</div>';
+  }
 
-  return serials.map((serial, idx) => {
-    const category = categories[idx] || categories[0] || "Product";
-    const color = colors[idx] || colors[0] || "-";
-    const size = sizes[idx] || sizes[0] || "-";
-    const qty = quantities[idx] || quantities[0] || "1";
-    const uPrice = unitPrices[idx] || unitPrices[0] || "0";
-    const match = inventoryCache.find(i => String(i.SERIAL) === String(serial) || (String(i.NAME) === String(category) && String(i.COLOR) === String(color)));
-    const designLabel = match && match.Design ? ` (${match.Design})` : "";
-    const typeBadge = match && match.Type ? `<span class="badge-type">${match.Type}</span> ` : "";
-    const shadeLabel = match && match["Color Shade"] ? ` · ${match["Color Shade"]}` : "";
+  const canReturn = order.delivery_status !== "Returned" && order.delivery_status !== "Pending" && order.delivery_status !== "Cancelled";
 
-    const canReturn = order.delivery_status !== "Returned" && order.delivery_status !== "Pending";
+  return items.map((item) => {
+    const imgUrl = item.match ? getFirstImageUrl(item.match["IMAGE LINK"], item.match.IMAGES) : "";
+    const designLabel = item.match?.Design ? ` (${escapeHtml(item.match.Design)})` : "";
+    const typeBadge = item.match?.Type ? `<span class="badge-type">${escapeHtml(item.match.Type)}</span> ` : "";
+    const shadeLabel = item.match?.["Color Shade"] ? ` · ${escapeHtml(item.match["Color Shade"])}` : "";
+    const qtyDisplay = formatStockDisplay(item.quantity, item.setSize);
+    const recoveredBadge = item.recovered
+      ? `<span class="badge badge-warning" style="font-size:9px;padding:1px 5px;" title="Auto-recovered from Google Sheet date-formatted quantity">Auto-fixed</span>`
+      : "";
+
     return `
       <div class="order-item-card" style="display:flex;justify-content:space-between;align-items:center;">
         <div style="display:flex;gap:12px;align-items:center;flex:1;min-width:0;">
-          ${imgUrl ? `<img src="${imgUrl}" class="order-item-img" referrerpolicy="no-referrer">` : `<div class="order-item-img"></div>`}
+          ${imgUrl
+            ? `<img src="${escapeHtml(imgUrl)}" class="order-item-img" referrerpolicy="no-referrer" onerror="this.style.display='none'">`
+            : `<div class="order-item-img" style="display:flex;align-items:center;justify-content:center;color:var(--text-muted);"><i class="ri-image-line" style="font-size:20px;"></i></div>`}
           <div class="order-item-info" style="min-width:0;">
-            <div class="order-item-title">${category}${designLabel}</div>
-            <div class="order-item-meta">${typeBadge}${color}${shadeLabel} · Size ${size} · #${serial}</div>
-            <div style="display:flex;gap:12px;margin-top:4px;font-size:12px;">
-              <span style="font-weight:600;color:var(--text);">× ${qty} pcs</span>
-              <span style="font-weight:600;color:var(--accent);">${formatCurrency(lineTotal)}</span>
+            <div class="order-item-title">${escapeHtml(item.category)}${designLabel} ${recoveredBadge}</div>
+            <div class="order-item-meta">${typeBadge}${escapeHtml(item.color)}${shadeLabel} · Size ${escapeHtml(item.size)}${item.serial ? ` · #${escapeHtml(item.serial)}` : ""}</div>
+            <div style="display:flex;gap:12px;margin-top:4px;font-size:12px;align-items:center;flex-wrap:wrap;">
+              <span style="font-weight:600;color:var(--text);">${qtyDisplay} (${item.quantity} pcs)</span>
+              <span style="font-weight:700;color:var(--accent);">${formatCurrency(item.lineTotal)}</span>
             </div>
           </div>
         </div>
-        ${canReturn ? `
-          <button class="btn-icon danger" onclick="closeOrderDetail();openReturnModal('${order.order_id}','${serial}','${category.replace(/'/g,"\\\\'").replace(/"/g,'&quot;')}','${color}','${size}','${uPrice}','${qty}')" title="Return Item" style="flex-shrink:0;">
+        ${canReturn && item.serial ? `
+          <button class="btn-icon danger js-return-item-btn"
+            data-order-id="${escapeHtml(order.order_id)}"
+            data-serial="${escapeHtml(item.serial)}"
+            data-name="${escapeHtml(item.category)}"
+            data-color="${escapeHtml(item.color)}"
+            data-size="${escapeHtml(item.size)}"
+            data-unit-price="${escapeHtml(item.unitPrice)}"
+            data-qty="${escapeHtml(item.quantity)}"
+            title="Return Item" style="flex-shrink:0;">
             <i class="ri-arrow-go-back-line"></i>
           </button>` : ""}
       </div>`;
   }).join("");
 }
 
-// Wire modal overlay close
-document.addEventListener("DOMContentLoaded", () => {
-  document.getElementById("orderDetailModal")?.addEventListener("click", (e) => {
-    if (e.target.classList.contains("modal-overlay")) closeOrderDetail();
-  });
-  document.getElementById("editOrderModal")?.addEventListener("click", (e) => {
-    if (e.target.classList.contains("modal-overlay")) closeEditOrderModal();
-  });
-});
-
 // ─── Cancel Order ───────────────────────────────────────
 async function cancelOrder(orderId) {
-  if (!confirm(`Are you sure you want to cancel order ${orderId}?\n\nThe customer data will be kept, but this order will not count toward revenue.`)) return;
+  if (isActionBusy) return;
+  if (!confirm(`Cancel order ${orderId}?\n\nStock will be returned to inventory and customer total spent will be adjusted (once updated backend.gs is deployed).`)) return;
 
+  isActionBusy = true;
   try {
-    const result = await Api.updateOrder({
-      order_id: orderId,
-      delivery_status: "Cancelled",
-    });
-    if (!result.success) throw new Error(result.error);
+    let result = await Api.cancelOrder({ order_id: orderId });
+    if (result && result.error && /invalid/i.test(result.error)) {
+      result = await Api.updateOrder({ order_id: orderId, delivery_status: "Cancelled" });
+    }
+    if (!result || !result.success) throw new Error(result?.error || "Cancel failed");
     showToast("Order cancelled", "warning");
     if (groupedOrders[orderId]) {
       groupedOrders[orderId].delivery_status = "Cancelled";
-      groupedOrders[orderId].rows.forEach(r => r.delivery_status = "Cancelled");
+      groupedOrders[orderId].rows.forEach((r) => { r.delivery_status = "Cancelled"; });
     }
     renderOrders();
   } catch (err) {
     showToast(err.message || "Cancel failed", "error");
+  } finally {
+    isActionBusy = false;
   }
 }
 
@@ -990,41 +1122,32 @@ function openEditOrderModal(orderId) {
   const order = groupedOrders[orderId];
   if (!order) return;
 
-  const firstRow = order.rows[0];
-  const serials = safeStr(firstRow.serial).split(",").map(s => s.trim());
-  const categories = safeStr(firstRow.category).split(",").map(s => s.trim());
-  const colors = safeStr(firstRow.color).split(",").map(s => s.trim());
-  const sizes = safeStr(firstRow.size).split(",").map(s => s.trim());
-  const quantities = safeStr(firstRow.quantity).split(",").map(s => s.trim());
-  const unitPrices = safeStr(firstRow.unit_price).split(",").map(s => s.trim());
-
+  const items = getOrderItems(order);
+  const deliveryFee = inferDeliveryFee(order);
   document.getElementById("editOrderId").value = orderId;
   const container = document.getElementById("editItemsContainer");
 
-  container.innerHTML = serials.map((serial, idx) => {
-    const cat = categories[idx] || categories[0] || "";
-    const col = colors[idx] || colors[0] || "";
-    const sz = sizes[idx] || sizes[0] || "";
-    const qty = quantities[idx] || quantities[0] || "1";
-    const price = unitPrices[idx] || unitPrices[0] || "0";
-
-    return `
-      <div class="edit-item-row" style="background:var(--input-bg);padding:12px;border-radius:8px;border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;" data-idx="${idx}">
-        <div style="font-size:13px;font-weight:600;color:var(--text);">${cat} · ${col} · Size ${sz}</div>
-        <div style="font-size:11px;color:var(--text-muted);">Serial: ${serial}</div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <div class="form-group" style="margin:0;">
-            <label style="font-size:11px;">Quantity</label>
-            <input type="number" class="edit-qty" value="${qty}" min="1" data-serial="${serial}" style="padding:8px;">
-          </div>
-          <div class="form-group" style="margin:0;">
-            <label style="font-size:11px;">Unit Price (৳)</label>
-            <input type="number" class="edit-price" value="${price}" min="0" data-serial="${serial}" style="padding:8px;">
-          </div>
+  container.innerHTML = items.map((item, idx) => `
+    <div class="edit-item-row" style="background:var(--input-bg);padding:12px;border-radius:8px;border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;" data-idx="${idx}">
+      <div style="font-size:13px;font-weight:600;color:var(--text);">${escapeHtml(item.category)} · ${escapeHtml(item.color)} · Size ${escapeHtml(item.size)}</div>
+      <div style="font-size:11px;color:var(--text-muted);">Serial: ${escapeHtml(item.serial || "-")}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div class="form-group" style="margin:0;">
+          <label style="font-size:11px;">Quantity (pcs)</label>
+          <input type="number" class="edit-qty" value="${item.quantity}" min="1" data-serial="${escapeHtml(item.serial)}" style="padding:8px;">
+        </div>
+        <div class="form-group" style="margin:0;">
+          <label style="font-size:11px;">Unit Price / pc (৳)</label>
+          <input type="number" class="edit-price" value="${Math.round(item.unitPrice * 100) / 100}" min="0" step="0.01" data-serial="${escapeHtml(item.serial)}" style="padding:8px;">
         </div>
       </div>
-    `;
-  }).join("");
+    </div>
+  `).join("") + `
+    <div class="form-group" style="margin-top:6px;">
+      <label style="font-size:11px;">Delivery Fee (৳) — preserved in order total</label>
+      <input type="number" id="editDeliveryFee" value="${deliveryFee}" min="0" style="padding:8px;">
+    </div>
+  `;
 
   document.getElementById("editOrderModal").classList.add("open");
 }
@@ -1038,52 +1161,65 @@ async function saveEditOrder() {
   const order = groupedOrders[orderId];
   if (!order) return;
 
+  const oldItems = getOrderItems(order);
   const qtyInputs = document.querySelectorAll("#editItemsContainer .edit-qty");
   const priceInputs = document.querySelectorAll("#editItemsContainer .edit-price");
+  const deliveryFee = parseNumber(document.getElementById("editDeliveryFee")?.value, 0);
 
-  const newQuantities = Array.from(qtyInputs).map(i => i.value);
-  const newPrices = Array.from(priceInputs).map(i => i.value);
+  const newQuantities = Array.from(qtyInputs).map((i) => Math.max(1, parseInt(i.value, 10) || 1));
+  const newPrices = Array.from(priceInputs).map((i) => Math.max(0, parseFloat(i.value) || 0));
 
-  // Calculate new total
-  let newTotal = 0;
+  let newSubtotal = 0;
   newQuantities.forEach((q, i) => {
-    newTotal += (parseInt(q) || 0) * (parseFloat(newPrices[i]) || 0);
+    newSubtotal += q * newPrices[i];
   });
+  newSubtotal = Math.round(newSubtotal);
 
-  // Apply discount if any
-  const discount = order.discount || "";
-  if (discount.includes("%")) {
-    const pct = parseFloat(discount) || 0;
-    newTotal = newTotal * (1 - pct / 100);
-  } else if (discount && parseFloat(discount)) {
-    newTotal -= parseFloat(discount);
-  }
-  newTotal = Math.max(0, Math.round(newTotal));
+  const discountAmt = parseDiscountAmount(order.discount, newSubtotal);
+  const newTotal = Math.max(0, Math.round(newSubtotal - discountAmt + deliveryFee));
+  const newDue = Math.max(0, newTotal - (order.paid_amount || 0));
+  const totalQty = newQuantities.reduce((s, q) => s + q, 0);
+
+  const newItemsJson = oldItems.map((it, idx) => ({
+    serial: it.serial,
+    name: it.category,
+    color: it.color,
+    size: it.size,
+    qty: newQuantities[idx],
+    unit_price: newPrices[idx],
+    set_size: it.setSize,
+  }));
 
   const btn = document.getElementById("saveEditOrderBtn");
   btn.disabled = true;
 
   try {
-    const result = await Api.updateOrder({
+    const payload = {
       order_id: orderId,
-      quantity: newQuantities.join(","),
-      unit_price: newPrices.join(","),
+      quantity: newQuantities.join(", "),
+      unit_price: newPrices.join(", "),
+      total_quantity: totalQty,
+      total_price: newSubtotal,
+      delivery_fee: deliveryFee,
       total_amount: newTotal,
-      due_amount: Math.max(0, newTotal - (order.paid_amount || 0)),
-    });
-    if (!result.success) throw new Error(result.error);
-    showToast("Order products updated", "success");
+      due_amount: newDue,
+      items_json: JSON.stringify(newItemsJson),
+    };
 
-    // Update local state
+    let result = await Api.editOrder(payload);
+    if (result && result.error && /invalid/i.test(result.error)) {
+      result = await Api.updateOrder(payload);
+    }
+    if (!result || !result.success) throw new Error(result?.error || "Edit failed");
+
+    showToast("Order updated successfully", "success");
+
     const firstRow = order.rows[0];
-    firstRow.quantity = newQuantities.join(",");
-    firstRow.unit_price = newPrices.join(",");
+    Object.assign(firstRow, payload);
+    order.subtotal = newSubtotal;
+    order.delivery_fee = deliveryFee;
     order.total = newTotal;
-    order.due_amount = Math.max(0, newTotal - (order.paid_amount || 0));
-    order.rows.forEach(r => {
-      r.total_amount = newTotal;
-      r.due_amount = order.due_amount;
-    });
+    order.due_amount = newDue;
 
     closeEditOrderModal();
     renderOrders();

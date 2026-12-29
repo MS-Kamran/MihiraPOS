@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Orders — Mihira</title>
-    <link rel="stylesheet" href="style.css?v=4">
+    <link rel="stylesheet" href="style.css?v=9">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/remixicon@3.5.0/fonts/remixicon.css" rel="stylesheet">
     <link rel="manifest" href="manifest.json">
@@ -16,10 +16,11 @@
     <div class="main-content">
         <div class="page-header">
             <div><h1>Order Management</h1><p class="subtitle">Track order lifecycle</p></div>
+            <button class="btn btn-outline" id="refreshOrdersBtn" onclick="loadOrders(true)"><i class="ri-refresh-line"></i> Refresh</button>
         </div>
 
         <!-- Order Stats Cards -->
-        <div id="orderStatsRow" class="stats-row" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:10px; margin-bottom:16px;"></div>
+        <div id="orderStatsRow" class="stats-row" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(100px, 1fr)); gap:8px; margin-bottom:16px;"></div>
 
         <!-- Status Tabs -->
         <div class="tabs" id="statusTabs">
@@ -52,6 +53,9 @@
 
         <div id="loading" class="loading-state"><div class="spinner"></div><p>Loading orders...</p></div>
         <div id="orders-list" class="hidden"></div>
+        <div id="ordersLoadMoreWrap" class="hidden" style="text-align:center; padding:12px 0;">
+            <button class="btn btn-outline" onclick="showMoreOrders()">Show More Orders</button>
+        </div>
 
         <!-- Returns History (visible on Returned tab) -->
         <div id="returns-history" class="hidden" style="margin-top:20px">
@@ -252,8 +256,8 @@
         </div>
     </div>
 
-    <script>window.APP_CONFIG={API_URL:"https://script.google.com/macros/s/AKfycbwQQrxrQ2A2XuH82kkXM69fX8uskeY93yjos1-AJzKHLhAc682fCLGajURcIlf2tw0M/exec"};</script>
-    <script src="shared.js?v=5"></script>
-    <script src="orders.js?v=5"></script>
+    <script src="config.js?v=7"></script>
+    <script src="shared.js?v=7"></script>
+    <script src="orders.js?v=7"></script>
 </body>
 </html>

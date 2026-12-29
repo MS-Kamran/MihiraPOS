@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>POS — Mihira</title>
     <meta name="description" content="Mihira Point of Sale System">
-    <link rel="stylesheet" href="style.css?v=3">
+    <link rel="stylesheet" href="style.css?v=9">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/remixicon@3.5.0/fonts/remixicon.css" rel="stylesheet">
     <link rel="manifest" href="manifest.json">
@@ -98,9 +98,10 @@
                 <div class="checkout-wrapper">
                     <h3>Customer</h3>
                     <div class="checkout-row">
-                        <input type="text" id="custPhone" placeholder="Phone (Required)">
+                        <input type="text" id="custPhone" placeholder="Phone (Required)" autocomplete="tel">
                         <input type="text" id="custName" placeholder="Name">
                     </div>
+                    <div id="custLookupHint" style="display:none; font-size:11px; margin-top:4px; padding:5px 8px; border-radius:6px; background:rgba(16,185,129,0.1); color:var(--success);"></div>
                     <div class="checkout-row" style="margin-top:8px">
                         <input type="text" id="custAddress" placeholder="Full Delivery Address" style="width:100%">
                     </div>
@@ -131,7 +132,11 @@
                             <option value="80" selected>Delivery ৳80</option>
                             <option value="0">Free Delivery</option>
                             <option value="120">Delivery ৳120</option>
+                            <option value="130">Delivery ৳130</option>
+                            <option value="150">Delivery ৳150</option>
+                            <option value="custom">Custom Fee...</option>
                         </select>
+                        <input type="number" id="customDeliveryFee" placeholder="Fee (৳)" min="0" style="display:none">
                     </div>
                     <div class="checkout-row" style="margin-top:8px">
                         <select id="discountType">
@@ -156,8 +161,8 @@
         </div>
     </div>
 
-    <script>window.APP_CONFIG={API_URL:"https://script.google.com/macros/s/AKfycbwQQrxrQ2A2XuH82kkXM69fX8uskeY93yjos1-AJzKHLhAc682fCLGajURcIlf2tw0M/exec"};</script>
-    <script src="shared.js?v=5"></script>
-    <script src="pos.js?v=5"></script>
+    <script src="config.js?v=7"></script>
+    <script src="shared.js?v=7"></script>
+    <script src="pos.js?v=7"></script>
 </body>
 </html>

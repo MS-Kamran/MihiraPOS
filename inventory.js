@@ -7,12 +7,21 @@ const itemsPerPage = 20;
 
 document.addEventListener("DOMContentLoaded", async () => {
   setupFilterListeners();
+  await loadInventory();
+});
 
-  // Instant render from cache while fresh data loads
-  const cached = Api.getCachedInventory();
+async function loadInventory(showFeedback = false) {
+  const refreshBtn = document.getElementById("refreshInvBtn");
+  if (refreshBtn && showFeedback) {
+    refreshBtn.disabled = true;
+    refreshBtn.innerHTML = '<i class="ri-loader-4-line ri-spin"></i> Refreshing...';
+  }
+
+  // Instant render from intact cache while fresh data loads
+  const cached = !showFeedback ? Api.getCachedInventory() : null;
   if (cached) {
     inventory = cached.filter((i) => (i.SKU || i.SERIAL) && i.NAME);
-    inventory.sort((a, b) => (parseInt(b.SOLD) || 0) - (parseInt(a.SOLD) || 0));
+    inventory.sort((a, b) => (parseInt(b.SOLD, 10) || 0) - (parseInt(a.SOLD, 10) || 0));
     populateInitialFilters();
     renderGrid();
     document.getElementById("loading").classList.add("hidden");
@@ -21,17 +30,23 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   try {
     const data = await Api.getInventory();
-    inventory = data.filter((i) => (i.SKU || i.SERIAL) && i.NAME);
-    inventory.sort((a, b) => (parseInt(b.SOLD) || 0) - (parseInt(a.SOLD) || 0));
+    inventory = (Array.isArray(data) ? data : []).filter((i) => (i.SKU || i.SERIAL) && i.NAME);
+    inventory.sort((a, b) => (parseInt(b.SOLD, 10) || 0) - (parseInt(a.SOLD, 10) || 0));
     populateInitialFilters();
     renderGrid();
     document.getElementById("loading").classList.add("hidden");
     document.getElementById("product-grid").classList.remove("hidden");
+    if (showFeedback) showToast("Inventory refreshed", "success");
   } catch (err) {
     if (!cached) showToast("Failed to load inventory", "error");
     console.error("Inventory load failed:", err);
+  } finally {
+    if (refreshBtn && showFeedback) {
+      refreshBtn.disabled = false;
+      refreshBtn.innerHTML = '<i class="ri-refresh-line"></i> Refresh';
+    }
   }
-});
+}
 
 /**
  * ─── Filter Setup & Cascading Priority Logic ─────────────────────────────
@@ -211,11 +226,11 @@ function populateAddModalSuggestions() {
   const colorList = document.getElementById("colorSuggestions");
   const shadeList = document.getElementById("shadeSuggestions");
 
-  if (typeList) typeList.innerHTML = extractUniqueValues(inventory, "Type").map(v => `<option value="${v}">`).join("");
-  if (nameList) nameList.innerHTML = extractUniqueValues(inventory, "NAME").map(v => `<option value="${v}">`).join("");
-  if (designList) designList.innerHTML = extractUniqueValues(inventory, "Design").map(v => `<option value="${v}">`).join("");
-  if (colorList) colorList.innerHTML = extractUniqueValues(inventory, "COLOR").map(v => `<option value="${v}">`).join("");
-  if (shadeList) shadeList.innerHTML = extractUniqueValues(inventory, "Color Shade").map(v => `<option value="${v}">`).join("");
+  if (typeList) typeList.innerHTML = extractUniqueValues(inventory, "Type").map(v => `<option value="${escapeHtml(v)}">`).join("");
+  if (nameList) nameList.innerHTML = extractUniqueValues(inventory, "NAME").map(v => `<option value="${escapeHtml(v)}">`).join("");
+  if (designList) designList.innerHTML = extractUniqueValues(inventory, "Design").map(v => `<option value="${escapeHtml(v)}">`).join("");
+  if (colorList) colorList.innerHTML = extractUniqueValues(inventory, "COLOR").map(v => `<option value="${escapeHtml(v)}">`).join("");
+  if (shadeList) shadeList.innerHTML = extractUniqueValues(inventory, "Color Shade").map(v => `<option value="${escapeHtml(v)}">`).join("");
 }
 
 /**
@@ -252,8 +267,9 @@ function getFilteredItems() {
 
     let stockMatch = true;
     const itemStock = getStock(item);
+    const setSize = parseInt(item["CHURI IN A SET"], 10) || 12;
     if (stockFilter === "in_stock") stockMatch = itemStock > 0;
-    else if (stockFilter === "low_stock") stockMatch = itemStock > 0 && itemStock < 5;
+    else if (stockFilter === "low_stock") stockMatch = itemStock > 0 && itemStock <= setSize;
     else if (stockFilter === "out_of_stock") stockMatch = itemStock <= 0;
 
     const typeMatch = typeFilter === "all" || itemType.trim() === typeFilter;
@@ -328,7 +344,11 @@ function renderStats(itemsToUse) {
   }, 0);
 
   const soldPercent = totalSetsEver > 0 ? Math.round((soldSets / totalSetsEver) * 100) : 0;
-  const lowStock = itemsToUse.filter((i) => { const q = getStock(i); return q > 0 && q < 5; }).length;
+  const lowStock = itemsToUse.filter((i) => {
+    const q = getStock(i);
+    const setSize = parseInt(i["CHURI IN A SET"], 10) || 12;
+    return q > 0 && q <= setSize;
+  }).length;
   const outOfStock = itemsToUse.filter((i) => getStock(i) <= 0).length;
 
   const totalValue = itemsToUse.reduce((s, i) => {
@@ -427,32 +447,37 @@ function renderGrid() {
 
   paginated.forEach((item) => {
     const stock = getStock(item);
-    const price = parseFloat(item["SELLING PRICE"]) || 0;
-    const setSize = parseInt(item["CHURI IN A SET"]) || 12;
+    const price = parseNumber(item["SELLING PRICE"], 0);
+    const setSize = parseInt(item["CHURI IN A SET"], 10) || 12;
     const isOut = stock <= 0;
-    const isLow = stock > 0 && stock < 5;
+    const isLow = stock > 0 && stock <= setSize;
     const imgUrl = getFirstImageUrl(item["IMAGE LINK"], item.IMAGES);
-    const reqCount = parseInt(item["REQUEST"] || item["Request"]) || 0;
+    const reqCount = parseInt(item["REQUEST"] || item["Request"], 10) || 0;
+    const serial = safeStr(item.SERIAL || item.SKU);
 
     const card = document.createElement("div");
     card.className = `product-card ${isOut ? "out-of-stock" : ""}`;
     card.style.cursor = "pointer";
     card.innerHTML = `
-      <div class="product-img">${imgUrl ? `<img src="${imgUrl}" alt="${item.NAME}" referrerpolicy="no-referrer" onerror="this.parentElement.innerHTML='<i class=\\'ri-image-line\\' style=\\'font-size:28px\\'></i>'">` : '<i class="ri-image-line" style="font-size:28px"></i>'}</div>
+      <div class="product-img">${imgUrl ? `<img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(item.NAME)}" referrerpolicy="no-referrer" onerror="this.parentElement.innerHTML='<i class=\\'ri-image-line\\' style=\\'font-size:28px\\'></i>'">` : '<i class="ri-image-line" style="font-size:28px"></i>'}</div>
       <div class="product-info">
-        <h3>${item.NAME}${item.Design ? ` <span style="font-weight:400;color:var(--text-muted);font-size:12px;">(${item.Design})</span>` : ''}</h3>
+        <h3>${escapeHtml(item.NAME)}${item.Design ? ` <span style="font-weight:400;color:var(--text-muted);font-size:12px;">(${escapeHtml(item.Design)})</span>` : ""}</h3>
         <div class="product-meta">
-          ${item.Type ? `<span class="badge-type">${item.Type}</span>` : ''}
+          ${item.Type ? `<span class="badge-type">${escapeHtml(item.Type)}</span>` : ""}
           <span class="badge-set-pcs"><i class="ri-stack-line"></i> ${setSize} pcs/set</span>
-          <span>${item.COLOR}${item['Color Shade'] ? ` · ${item['Color Shade']}` : ''}</span>
-          <span class="size-badge">Size ${item.SIZE}</span>
+          <span>${escapeHtml(item.COLOR)}${item["Color Shade"] ? ` · ${escapeHtml(item["Color Shade"])}` : ""}</span>
+          <span class="size-badge">Size ${escapeHtml(item.SIZE || "Free")}</span>
         </div>
         <div class="product-footer">
           <span class="product-price">${formatCurrency(price)} <span class="price-unit">(${setSize} pcs)</span></span>
           <span class="stock-badge ${isOut ? "stock-out" : isLow ? "stock-low" : "stock-ok"}">${isOut ? "Out of Stock" : formatStockDisplay(stock, setSize)}</span>
         </div>
-        ${isOut ? `<button class="btn btn-sm btn-request" onclick="event.stopPropagation(); requestProduct('${item.SERIAL || item.SKU}')" style="margin-top:8px;width:100%;padding:6px;font-size:12px"><i class="ri-notification-line"></i> Request (${reqCount})</button>` : `<button class="btn btn-sm btn-accent" onclick="event.stopPropagation(); goToPOS('${item.SERIAL || item.SKU}')" style="margin-top:8px;width:100%;padding:6px;font-size:12px"><i class="ri-shopping-cart-line"></i> Add to POS</button>`}
+        ${isOut
+          ? `<button class="btn btn-sm btn-request js-req-btn" style="margin-top:8px;width:100%;padding:6px;font-size:12px"><i class="ri-notification-line"></i> Request (${reqCount})</button>`
+          : `<button class="btn btn-sm btn-accent js-pos-btn" style="margin-top:8px;width:100%;padding:6px;font-size:12px"><i class="ri-shopping-cart-line"></i> Add to POS</button>`}
       </div>`;
+    card.querySelector(".js-req-btn")?.addEventListener("click", (e) => { e.stopPropagation(); requestProduct(serial); });
+    card.querySelector(".js-pos-btn")?.addEventListener("click", (e) => { e.stopPropagation(); goToPOS(serial); });
     card.addEventListener("click", () => openModal(item));
     grid.appendChild(card);
   });
@@ -504,9 +529,91 @@ function openModal(item) {
         <label style="font-size:13px;font-weight:700;color:var(--accent)">Remaining Stock</label>
         <span style="font-size:16px;font-weight:700">${formatStockDisplay(stock, setSize)}</span>
       </div>
+      <div style="grid-column:span 2;display:flex;gap:8px;margin-top:4px;">
+        <button class="btn btn-primary" style="flex:1" id="modalEditRestockBtn"><i class="ri-edit-line"></i> Edit / Restock</button>
+        <button class="btn btn-outline" style="flex:1" id="modalGoPosBtn"><i class="ri-shopping-cart-line"></i> Open in POS</button>
+      </div>
     </div>`;
+  const serial = safeStr(item.SERIAL || item.SKU);
+  document.getElementById("modalEditRestockBtn")?.addEventListener("click", () => {
+    closeModal();
+    openEditProductModal(serial);
+  });
+  document.getElementById("modalGoPosBtn")?.addEventListener("click", () => goToPOS(serial));
   document.getElementById("productModal").classList.add("open");
 }
+
+function openEditProductModal(serial) {
+  const item = inventory.find((i) => safeStr(i.SERIAL || i.SKU) === safeStr(serial));
+  if (!item) return;
+  const setSize = parseInt(item["CHURI IN A SET"], 10) || 12;
+  const stock = getStock(item);
+
+  document.getElementById("editSerial").value = serial;
+  document.getElementById("editModalTitle").textContent = `Edit — ${item.NAME}`;
+  document.getElementById("editProductSummary").innerHTML = `
+    <strong>#${escapeHtml(serial)}</strong> · ${escapeHtml(item.COLOR || "-")} · Size ${escapeHtml(item.SIZE || "Free")}<br>
+    Current Stock: <strong>${stock} pcs</strong> (${setSize} pcs/set) · Sold: ${item.SOLD || 0} · Damaged: ${item.DAMAGED || 0}
+  `;
+  document.getElementById("editSellingPrice").value = parseNumber(item["SELLING PRICE"], 0);
+  document.getElementById("editLastPrice").value = item["LAST PRICE"] ? parseNumber(item["LAST PRICE"], 0) : "";
+  document.getElementById("editRestockSets").value = "0";
+  document.getElementById("editAddDamaged").value = "0";
+  document.getElementById("editImageLink").value = safeStr(item["IMAGE LINK"] || "");
+  document.getElementById("editProductModal").classList.add("open");
+}
+
+function closeEditProductModal() {
+  document.getElementById("editProductModal").classList.remove("open");
+}
+
+async function saveProductEdit() {
+  const serial = document.getElementById("editSerial").value;
+  const item = inventory.find((i) => safeStr(i.SERIAL || i.SKU) === safeStr(serial));
+  if (!item) return;
+
+  const sellingPrice = Math.max(0, parseNumber(document.getElementById("editSellingPrice").value, 0));
+  const lastPriceRaw = document.getElementById("editLastPrice").value.trim();
+  const lastPrice = lastPriceRaw !== "" ? Math.max(0, parseNumber(lastPriceRaw, 0)) : undefined;
+  const restockSets = Math.max(0, parseInt(document.getElementById("editRestockSets").value, 10) || 0);
+  const addDamaged = Math.max(0, parseInt(document.getElementById("editAddDamaged").value, 10) || 0);
+  const imageLink = document.getElementById("editImageLink").value.trim();
+
+  if (sellingPrice <= 0) return showToast("Selling price must be greater than 0", "error");
+
+  const btn = document.getElementById("saveEditProductBtn");
+  btn.disabled = true;
+  btn.innerHTML = '<i class="ri-loader-4-line ri-spin"></i> Saving...';
+
+  try {
+    const payload = {
+      serial,
+      selling_price: sellingPrice,
+      restock_sets: restockSets,
+      add_damaged: addDamaged,
+      image_link: imageLink,
+    };
+    if (lastPrice !== undefined) payload.last_price = lastPrice;
+
+    const result = await Api.updateInventory(payload);
+    if (!result || !result.success) {
+      throw new Error(result?.error || "Update failed (deploy updated backend.gs to enable Edit/Restock)");
+    }
+
+    showToast("Product updated successfully!", "success");
+    closeEditProductModal();
+    await loadInventory();
+  } catch (err) {
+    showToast(err.message || "Update failed", "error");
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = "Save Update";
+  }
+}
+
+document.getElementById("editProductModal")?.addEventListener("click", (e) => {
+  if (e.target.classList.contains("modal-overlay")) closeEditProductModal();
+});
 
 function closeModal() {
   document.getElementById("productModal").classList.remove("open");
@@ -572,14 +679,12 @@ async function saveNewProduct() {
   const now = new Date();
   const dateStr = now.toISOString();
 
-  const itemsToSave = sizes.map((size) => {
-    // Generate clean unique serial
-    const serial = "PRD-" + Date.now().toString().slice(-6) + Math.floor(Math.random() * 1000);
-    // Standard SKU NAME pattern
-    const skuName = `${serial}_${type || 'Product'}_${name}${design ? '_' + design : ''}_${color}${shade ? '_' + shade : ''}`;
+  const itemsToSave = sizes.map((size, idx) => {
+    const serial = "PRD-" + Date.now().toString().slice(-6) + String(idx) + Math.floor(Math.random() * 90 + 10);
+    const skuName = `${serial}_${type || "Product"}_${name}${design ? "_" + design : ""}_${color}${shade ? "_" + shade : ""}`;
 
     return {
-      "Date": dateStr,
+      "Date": formatDateInput(now),
       "SKU NAME": skuName,
       "SERIAL": serial,
       "Type": type,
@@ -593,7 +698,7 @@ async function saveNewProduct() {
       "SET QUANTITY": setQty,
       "CHURI IN A SET": churiInSet,
       "TOTAL UNIT": totalUnit,
-      "LAST PRICE": lastPrice,
+      "LAST PRICE": lastPrice || "",
       "SELLING PRICE": sellingPrice,
       "SOLD": 0,
       "DAMAGED": 0,

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Customers — Mihira</title>
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=9">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/remixicon@3.5.0/fonts/remixicon.css" rel="stylesheet">
     <link rel="manifest" href="manifest.json">
@@ -16,7 +16,9 @@
     <div class="main-content">
         <div class="page-header">
             <div><h1>Customers</h1><p class="subtitle">Your customer directory</p></div>
+            <button class="btn btn-outline" id="refreshCustBtn" onclick="loadCustomers(true)"><i class="ri-refresh-line"></i> Refresh</button>
         </div>
+        <div id="dupCustNotice" class="stats-notice" style="display:none;"></div>
         <div class="stats-row" id="custStats"></div>
         <div class="controls">
             <div class="search-box"><i class="ri-search-line"></i><input type="text" id="searchCust" placeholder="Search name, phone..."></div>
@@ -30,7 +32,7 @@
         <div id="loading" class="loading-state"><div class="spinner"></div><p>Loading customers...</p></div>
         <div id="custTable" class="hidden" style="flex:1;overflow-y:auto">
             <table class="data-table">
-                <thead><tr><th>Phone</th><th>Name</th><th>Email</th><th>City</th><th>Joined</th><th>Orders</th><th>Total Spent</th></tr></thead>
+                <thead><tr><th>Phone</th><th>Name</th><th>Address</th><th>Joined</th><th>Orders</th><th>Total Spent</th><th>Due</th></tr></thead>
                 <tbody id="custBody"></tbody>
             </table>
         </div>
@@ -45,8 +47,8 @@
         <div class="detail-panel-body" id="panelBody"></div>
     </div>
 
-    <script>window.APP_CONFIG={API_URL:"https://script.google.com/macros/s/AKfycbwQQrxrQ2A2XuH82kkXM69fX8uskeY93yjos1-AJzKHLhAc682fCLGajURcIlf2tw0M/exec"};</script>
-    <script src="shared.js"></script>
-    <script src="customers.js"></script>
+    <script src="config.js?v=7"></script>
+    <script src="shared.js?v=7"></script>
+    <script src="customers.js?v=7"></script>
 </body>
 </html>

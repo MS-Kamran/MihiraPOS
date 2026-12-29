@@ -16,41 +16,70 @@ const chartColors = {
 };
 const palette = [chartColors.primary, chartColors.accent, chartColors.info, chartColors.emerald, chartColors.coral, chartColors.indigo, chartColors.warning, chartColors.violet, chartColors.slate];
 
-// Chart.js global defaults
-Chart.defaults.color = "#64748b";
-Chart.defaults.borderColor = "rgba(100,116,139,0.15)";
-Chart.defaults.font.family = "Inter";
+function getChartLabelColor() {
+  const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+  return isDark ? "rgba(255,255,255,0.9)" : "#1e293b";
+}
+
+function updateChartThemeDefaults() {
+  const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+  Chart.defaults.color = isDark ? "#cbd5e1" : "#475569";
+  Chart.defaults.borderColor = isDark ? "rgba(201,168,130,0.12)" : "rgba(100,116,139,0.18)";
+}
+updateChartThemeDefaults();
+
+window.addEventListener("mihira:themechange", () => {
+  updateChartThemeDefaults();
+  if (allOrders.length || allInventory.length) refresh();
+});
 
 document.addEventListener("DOMContentLoaded", async () => {
   setupPresets();
   document.getElementById("dateFrom").addEventListener("change", refresh);
   document.getElementById("dateTo").addEventListener("change", refresh);
+  document.getElementById("weeklyChartRange").addEventListener("change", () => {
+    const validSalesData = getFilteredOrders().filter((r) => r.delivery_status !== "Returned" && r.delivery_status !== "Cancelled");
+    const weeksCount = parseInt(document.getElementById("weeklyChartRange").value, 10) || 4;
+    renderWeeklyChart(validSalesData, weeksCount);
+  });
 
+  await loadAnalytics();
+});
+
+async function loadAnalytics(showFeedback = false) {
+  const btn = document.getElementById("refreshAnalyticsBtn");
+  if (btn && showFeedback) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="ri-loader-4-line ri-spin"></i>';
+  }
   try {
     const [ordersData, invData] = await Promise.all([
       Api.getOrders(),
-      Api.getInventory()
+      Api.getInventory(),
     ]);
-    allOrders = ordersData;
-    allInventory = invData;
+    allOrders = Array.isArray(ordersData) ? ordersData : [];
+    allInventory = Array.isArray(invData) ? invData : [];
     activeInventory = allInventory;
-    initAnalyticsProductFilters();
 
+    if (typeof window.__setKnownOrderCount === "function") {
+      window.__setKnownOrderCount(allOrders.length);
+    }
+
+    initAnalyticsProductFilters();
     document.getElementById("loading").classList.add("hidden");
     document.getElementById("analyticsContent").classList.remove("hidden");
-    
-    document.getElementById("weeklyChartRange").addEventListener("change", () => {
-      const validSalesData = getFilteredOrders().filter(r => r.delivery_status !== "Returned" && r.delivery_status !== "Cancelled");
-      const weeksCount = parseInt(document.getElementById("weeklyChartRange").value) || 4;
-      renderWeeklyChart(validSalesData, weeksCount);
-    });
-
     refresh();
+    if (showFeedback) showToast("Analytics refreshed", "success");
   } catch (err) {
     console.error("Analytics load error:", err);
     showToast("Failed to load data", "error");
+  } finally {
+    if (btn && showFeedback) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="ri-refresh-line"></i>';
+    }
   }
-});
+}
 
 function setupPresets() {
   document.querySelectorAll("#presetTabs .tab-btn").forEach((btn) => {
@@ -100,6 +129,7 @@ function formatDateInput(d) {
   return `${y}-${m}-${day}`;
 }
 
+let analyticsFiltersInitialized = false;
 function initAnalyticsProductFilters() {
   const typeEl = document.getElementById("analyticsFilterType");
   const nameEl = document.getElementById("analyticsFilterName");
@@ -113,6 +143,9 @@ function initAnalyticsProductFilters() {
   populateDropdown(typeEl, extractUniqueValues(allInventory, "Type"), "All Types");
   populateDropdown(colorEl, extractUniqueValues(allInventory, "COLOR"), "All Colors");
   populateDropdown(sizeEl, extractUniqueValues(allInventory, "SIZE"), "All Sizes");
+
+  if (analyticsFiltersInitialized) return;
+  analyticsFiltersInitialized = true;
 
   function getAnalyticsScopedItems() {
     const selectedType = typeEl ? typeEl.value : "all";
@@ -304,6 +337,24 @@ function updateActiveInventory() {
   return true;
 }
 
+function isProductFilterActive() {
+  return activeInventory.length !== allInventory.length;
+}
+
+function getMatchingSerialSet() {
+  return new Set(activeInventory.map((i) => safeStr(i.SERIAL || i.SKU).trim()).filter(Boolean));
+}
+
+function getOrderScopedRevenue(orderRow, matchingSerials) {
+  if (!matchingSerials) {
+    return parseNumber(orderRow.total_amount, parseNumber(orderRow.total_price, 0));
+  }
+  const items = parseOrderItems(orderRow, allInventory);
+  return items
+    .filter((it) => it.serial && matchingSerials.has(it.serial))
+    .reduce((sum, it) => sum + it.lineTotal, 0);
+}
+
 function getFilteredOrders() {
   const fromVal = document.getElementById("dateFrom").value;
   const toVal = document.getElementById("dateTo").value;
@@ -313,71 +364,50 @@ function getFilteredOrders() {
   if (fromVal || toVal) {
     orders = orders.filter((o) => {
       const orderDate = parseOrderDate(o.date);
-      if (!orderDate) return true;
-      
+      if (!orderDate) return false;
+
       const orderLocalMidnight = new Date(orderDate.getFullYear(), orderDate.getMonth(), orderDate.getDate());
-      
+
       if (fromVal) {
-        const fromParts = fromVal.split("-");
-        const fromDate = new Date(fromParts[0], fromParts[1] - 1, fromParts[2]);
-        if (orderLocalMidnight < fromDate) return false;
+        const fp = fromVal.split("-").map(Number);
+        if (orderLocalMidnight < new Date(fp[0], fp[1] - 1, fp[2])) return false;
       }
-      
-      if (toVal) { 
-        const toParts = toVal.split("-");
-        const toDate = new Date(toParts[0], toParts[1] - 1, toParts[2]);
-        if (orderLocalMidnight > toDate) return false; 
+
+      if (toVal) {
+        const tp = toVal.split("-").map(Number);
+        if (orderLocalMidnight > new Date(tp[0], tp[1] - 1, tp[2])) return false;
       }
       return true;
     });
   }
 
-  // Filter orders by active inventory if product filters applied
-  if (activeInventory.length !== allInventory.length) {
-    const matchingSerials = new Set(activeInventory.map(i => String(i.SERIAL || i.SKU)));
-    const matchingNames = new Set(activeInventory.map(i => String(i.NAME || "").trim().toLowerCase()));
-
+  // Strictly match by active SKU/SERIALs when product filters are applied
+  if (isProductFilterActive()) {
+    const matchingSerials = getMatchingSerialSet();
     orders = orders.filter((o) => {
-      const serials = String(o.serial || "").split(",").map(s => s.trim());
-      const categories = String(o.category || "").split(",").map(c => c.trim().toLowerCase());
-      const hasSerialMatch = serials.some(s => s && matchingSerials.has(s));
-      const hasNameMatch = categories.some(c => c && matchingNames.has(c));
-      return hasSerialMatch || hasNameMatch;
+      const items = parseOrderItems(o, allInventory);
+      return items.some((it) => it.serial && matchingSerials.has(it.serial));
     });
   }
 
   return orders;
 }
 
-function parseOrderDate(dateStr) {
-  if (!dateStr) return null;
-  // Handle DD/MM/YYYY or DD-MM-YYYY
-  if (typeof dateStr === "string" && /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}/.test(dateStr)) {
-    const parts = dateStr.split(/[\/\-]/);
-    return new Date(parts[2], parts[1] - 1, parts[0]);
-  }
-  const d = new Date(dateStr);
-  return isNaN(d.getTime()) ? null : d;
-}
-
-// Parse comma-separated quantities correctly
-function sumQuantities(qtyStr) {
-  return String(qtyStr || "0").split(",").reduce((sum, q) => sum + (parseInt(q.trim()) || 0), 0);
-}
-
 function refresh() {
   updateActiveInventory();
   const data = getFilteredOrders();
-  const validSalesData = data.filter(r => r.delivery_status !== "Returned" && r.delivery_status !== "Cancelled");
+  const validSalesData = data.filter((r) => r.delivery_status !== "Returned" && r.delivery_status !== "Cancelled");
+  const allValidStoreOrders = allOrders.filter((r) => r.delivery_status !== "Returned" && r.delivery_status !== "Cancelled");
 
-  renderSalesTargets(validSalesData);
+  // Store-wide sales targets always use ALL valid orders (unfiltered)
+  renderSalesTargets(allValidStoreOrders);
   renderKPIs(validSalesData, data);
   renderDailyChart(validSalesData);
   renderDailyOrdersChart(validSalesData);
-  
-  const weeksCount = parseInt(document.getElementById("weeklyChartRange")?.value) || 4;
+
+  const weeksCount = parseInt(document.getElementById("weeklyChartRange")?.value, 10) || 4;
   renderWeeklyChart(validSalesData, weeksCount);
-  
+
   renderMonthlyChart(validSalesData);
   renderTopProducts(validSalesData);
   renderTopProductsRevenue(validSalesData);
@@ -506,9 +536,10 @@ function renderLowStockAlerts() {
   if (!container) return;
   container.innerHTML = "";
 
-  const lowStockItems = activeInventory.filter(item => {
+  const lowStockItems = activeInventory.filter((item) => {
     const remaining = getStock(item);
-    return remaining > 0 && remaining <= 5;
+    const setSize = parseInt(item["CHURI IN A SET"], 10) || 12;
+    return remaining > 0 && remaining <= setSize;
   }).sort((a, b) => getStock(a) - getStock(b));
 
   if (lowStockItems.length === 0) {
@@ -516,16 +547,17 @@ function renderLowStockAlerts() {
     return;
   }
 
-  lowStockItems.forEach(item => {
+  lowStockItems.slice(0, 30).forEach((item) => {
     const rem = getStock(item);
+    const setSize = parseInt(item["CHURI IN A SET"], 10) || 12;
     const imgUrl = getFirstImageUrl(item["IMAGE LINK"], item.IMAGES);
     const div = document.createElement("div");
     div.style.cssText = "min-width:120px;background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.2);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:3px;align-items:center;";
     div.innerHTML = `
-      ${imgUrl ? `<img src="${imgUrl}" style="width:36px;height:36px;border-radius:4px;object-fit:cover;" referrerpolicy="no-referrer">` : '<i class="ri-image-line" style="font-size:20px;color:rgba(239,68,68,0.4)"></i>'}
-      <div style="font-size:11px;font-weight:600;text-align:center;color:var(--text);">${item.NAME}</div>
-      <div style="font-size:10px;color:var(--text-muted);">${item.COLOR} · Sz ${item.SIZE}</div>
-      <div style="font-size:12px;font-weight:700;color:#ef4444;">${rem} Left</div>
+      ${imgUrl ? `<img src="${escapeHtml(imgUrl)}" style="width:36px;height:36px;border-radius:4px;object-fit:cover;" referrerpolicy="no-referrer">` : '<i class="ri-image-line" style="font-size:20px;color:rgba(239,68,68,0.4)"></i>'}
+      <div style="font-size:11px;font-weight:600;text-align:center;color:var(--text);">${escapeHtml(item.NAME)}</div>
+      <div style="font-size:10px;color:var(--text-muted);">${escapeHtml(item.COLOR)} · Sz ${escapeHtml(item.SIZE || "-")}</div>
+      <div style="font-size:12px;font-weight:700;color:#ef4444;">${rem} pcs (${Math.floor(rem / setSize)}S)</div>
     `;
     container.appendChild(div);
   });
@@ -533,47 +565,42 @@ function renderLowStockAlerts() {
 
 // ─── KPIs ───────────────────────────────────────────────
 function renderKPIs(data, allFilteredData) {
+  const matchingSerials = isProductFilterActive() ? getMatchingSerialSet() : null;
   const uniqueOrders = new Set(data.map((r) => r.order_id));
-  const totalRevenue = data.reduce((s, r) => s + (parseFloat(r.total_amount) || parseFloat(r.total_price) || 0), 0);
+  const totalRevenue = data.reduce((s, r) => s + getOrderScopedRevenue(r, matchingSerials), 0);
   const aov = uniqueOrders.size > 0 ? totalRevenue / uniqueOrders.size : 0;
 
-  // Sets Sold: sum per-item quantities and divide by set size from inventory
+  // Sets Sold using unified parser (includes recovered ISO-date quantities)
   let totalSetsSold = 0;
-  data.forEach(r => {
-    const serials = String(r.serial || "").split(",").map(s => s.trim()).filter(Boolean);
-    const qtys = String(r.quantity || "0").split(",").map(s => parseInt(s.trim()) || 0);
-    serials.forEach((serial, idx) => {
-      let qty = qtys[idx] || qtys[0] || 0;
-      const invItem = allInventory.find(i => String(i.SERIAL) === serial);
-      const setSize = invItem ? (parseInt(invItem["CHURI IN A SET"]) || 1) : 1;
-      // Reject corrupted qty values (>500 pieces per line item is unrealistic)
-      if (qty > 500 || qty <= 0) qty = setSize;
-      totalSetsSold += qty / setSize;
+  data.forEach((r) => {
+    const items = parseOrderItems(r, allInventory);
+    items.forEach((it) => {
+      if (matchingSerials && (!it.serial || !matchingSerials.has(it.serial))) return;
+      totalSetsSold += it.quantity / (it.setSize || 1);
     });
   });
   totalSetsSold = Math.round(totalSetsSold);
 
-  const pendingCollection = data.filter((r) => r.payment_status !== "Paid").reduce((s, r) => s + (parseFloat(r.due_amount) || 0), 0);
-  const totalPaid = data.reduce((s, r) => s + (parseFloat(r.paid_amount) || 0), 0);
+  const pendingCollection = data
+    .filter((r) => r.payment_status !== "Paid")
+    .reduce((s, r) => s + parseNumber(r.due_amount, 0), 0);
 
-  // Customer Analysis — build a map of order_id → first row for accurate per-customer spend
+  // Customer Analysis with normalized phones
   const customerOrders = {};
   const customerSpend = {};
   const orderRowMap = {};
-  data.forEach(r => {
-    const phone = r.customer_phone || r.customer_id;
+  data.forEach((r) => {
+    const phone = normalizePhone(r.customer_phone || r.customer_id);
     if (!phone) return;
     if (!customerOrders[phone]) customerOrders[phone] = new Set();
     customerOrders[phone].add(r.order_id);
-    // Keep only the first row per order_id to avoid double-counting total_amount
     if (!orderRowMap[r.order_id]) orderRowMap[r.order_id] = r;
   });
 
-  // Sum spend per customer using one row per unique order
-  Object.values(orderRowMap).forEach(r => {
-    const phone = r.customer_phone || r.customer_id;
+  Object.values(orderRowMap).forEach((r) => {
+    const phone = normalizePhone(r.customer_phone || r.customer_id);
     if (!phone) return;
-    customerSpend[phone] = (customerSpend[phone] || 0) + (parseFloat(r.total_amount) || parseFloat(r.total_price) || 0);
+    customerSpend[phone] = (customerSpend[phone] || 0) + getOrderScopedRevenue(r, matchingSerials);
   });
 
   const repeatCustomers = Object.values(customerOrders).filter(s => s.size > 1).length;
@@ -713,7 +740,7 @@ function createBarWithTrend(canvasId, labels, values, label) {
           const txt = val >= 1000 ? (val / 1000).toFixed(1) + 'k' : String(Math.round(val));
           ctx.save();
           ctx.font = 'bold 9px Inter, sans-serif';
-          ctx.fillStyle = 'rgba(255,255,255,0.85)';
+          ctx.fillStyle = getChartLabelColor();
           ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
           ctx.fillText(txt, bar.x, bar.y - 2);
@@ -800,7 +827,7 @@ function createHorizontalBar(canvasId, labels, values) {
         const txt = val >= 1000 ? (val / 1000).toFixed(1) + 'k' : String(Math.round(val));
         ctx.save();
         ctx.font = 'bold 10px Inter, sans-serif';
-        ctx.fillStyle = 'rgba(255,255,255,0.9)';
+        ctx.fillStyle = getChartLabelColor();
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.fillText(txt, bar.x + 4, bar.y);
@@ -812,7 +839,7 @@ function createHorizontalBar(canvasId, labels, values) {
   charts[canvasId] = new Chart(ctx, {
     type: "bar",
     data: { labels, datasets: [{ data: values, backgroundColor: palette.slice(0, labels.length), borderRadius: 4, borderWidth: 0 }] },
-    options: { indexAxis: "y", responsive: true, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true }, y: { ticks: { autoSkip: false } } } },
+    options: { indexAxis: "y", responsive: true, layout: { padding: { right: 44 } }, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true }, y: { ticks: { autoSkip: false } } } },
     plugins: [hbarLabelPlugin],
   });
 }
@@ -828,22 +855,24 @@ function renderDailyChart(data) {
     days[formatDateInput(d)] = 0;
   }
 
+  const matchingSerials = isProductFilterActive() ? getMatchingSerialSet() : null;
   data.forEach((r) => {
     const d = parseOrderDate(r.date);
     if (!d) return;
     const key = formatDateInput(d);
     if (days[key] !== undefined) {
-      days[key] += (parseFloat(r.total_amount) || parseFloat(r.total_price) || 0);
+      days[key] += getOrderScopedRevenue(r, matchingSerials);
     }
   });
 
   const sorted = Object.keys(days).sort();
-  const dayNames = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
-  const labels = sorted.map(k => {
-    const d = new Date(k);
+  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const labels = sorted.map((k) => {
+    const [y, m, day] = k.split("-").map(Number);
+    const d = new Date(y, m - 1, day);
     return dayNames[d.getDay()] + " " + d.getDate();
   });
-  createBarWithTrend("dailyChart", labels, sorted.map(k => days[k]), "Revenue");
+  createBarWithTrend("dailyChart", labels, sorted.map((k) => days[k]), "Revenue");
 }
 
 // ─── Daily Orders (last 14 days) ────────────────────────
@@ -866,9 +895,10 @@ function renderDailyOrdersChart(data) {
   });
 
   const sorted = Object.keys(days).sort();
-  const dayNames = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
-  const labels = sorted.map(k => {
-    const d = new Date(k);
+  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const labels = sorted.map((k) => {
+    const [y, m, day] = k.split("-").map(Number);
+    const d = new Date(y, m - 1, day);
     return dayNames[d.getDay()] + " " + d.getDate();
   });
   
@@ -932,55 +962,30 @@ function renderMonthlyChart(data) {
   createBarWithTrend("monthlyChart", labels, sorted.map((k) => months[k]), "Revenue");
 }
 
-// ─── Top 10 Products ────────────────────────────────────
+// ─── Top 10 Products (Sets) ─────────────────────────────
 function renderTopProducts(data) {
+  const matchingSerials = isProductFilterActive() ? getMatchingSerialSet() : null;
   const products = {};
   data.forEach((r) => {
-    const rawNames = String(r.category || "Unknown");
-    const rawQtys = String(r.quantity || "1");
-    const rawSerials = String(r.serial || "");
-    const names = rawNames.split(",").map(s => s.trim());
-    const qtys = rawQtys.split(",").map(s => parseInt(s.trim()) || 1);
-    const serials = rawSerials.split(",").map(s => s.trim());
-
-    names.forEach((name, idx) => {
-      if (!name) return;
-      let qty = qtys[idx] || qtys[0] || 1;
-      const serial = serials[idx] || serials[0];
-      const invItem = allInventory.find(i => String(i.SERIAL) === serial);
-      const setSize = invItem ? (parseInt(invItem["CHURI IN A SET"]) || 1) : 1;
-      if (qty > 500 || qty <= 0) qty = setSize; // reject corrupt data
-      products[name] = (products[name] || 0) + (qty / setSize);
+    parseOrderItems(r, allInventory).forEach((it) => {
+      if (matchingSerials && (!it.serial || !matchingSerials.has(it.serial))) return;
+      const name = it.category || "Unknown";
+      products[name] = (products[name] || 0) + (it.quantity / (it.setSize || 1));
     });
   });
   const sorted = Object.entries(products).sort((a, b) => b[1] - a[1]).slice(0, 10);
   createHorizontalBar("topProductsChart", sorted.map((s) => s[0]), sorted.map((s) => Math.round(s[1] * 10) / 10));
 }
 
-// ─── Top 10 Products (Revenue) ──────────────────────────
+// ─── Top 10 Products (Revenue — uses actual order lineTotal) ─
 function renderTopProductsRevenue(data) {
+  const matchingSerials = isProductFilterActive() ? getMatchingSerialSet() : null;
   const products = {};
   data.forEach((r) => {
-    const rawNames = String(r.category || "Unknown");
-    const rawQtys = String(r.quantity || "1");
-    const rawPrices = String(r.unit_price || "0");
-    const rawSerials = String(r.serial || "");
-    const names = rawNames.split(",").map(s => s.trim());
-    const qtys = rawQtys.split(",").map(s => parseInt(s.trim()) || 1);
-    const prices = rawPrices.split(",").map(s => parseFloat(s.trim()) || 0);
-    const serials = rawSerials.split(",").map(s => s.trim());
-
-    names.forEach((name, idx) => {
-      if (!name) return;
-      let qty = qtys[idx] || qtys[0] || 1;
-      const serial = serials[idx] || serials[0];
-      
-      const invItem = allInventory.find(i => String(i.SERIAL) === serial);
-      const setSize = invItem ? (parseInt(invItem["CHURI IN A SET"]) || 1) : 1;
-      const sellingPrice = invItem ? (parseFloat(invItem["SELLING PRICE"]) || 0) : 0;
-      
-      const sets = qty / setSize;
-      products[name] = (products[name] || 0) + (sets * sellingPrice);
+    parseOrderItems(r, allInventory).forEach((it) => {
+      if (matchingSerials && (!it.serial || !matchingSerials.has(it.serial))) return;
+      const name = it.category || "Unknown";
+      products[name] = (products[name] || 0) + it.lineTotal;
     });
   });
   const sorted = Object.entries(products).sort((a, b) => b[1] - a[1]).slice(0, 10);
@@ -1240,7 +1245,7 @@ function setupPseListeners() {
   if (searchInput) {
     searchInput.addEventListener("focus", () => renderSearchDropdown(searchInput.value));
     searchInput.addEventListener("input", () => {
-      pseSelectedProduct = searchInput.value.trim();
+      pseSelectedProduct = "";
       renderSearchDropdown(searchInput.value);
       syncPseDesigns();
       syncPseAvailableColors();
@@ -1399,47 +1404,42 @@ function updatePseDisplay() {
   if (badgeEl) badgeEl.textContent = `${variants.length} Variant${variants.length > 1 ? 's' : ''}`;
 
   // Metrics computation
-  const setSize = parseInt(variants[0]["CHURI IN A SET"]) || 12;
-  const sellingPrice = parseFloat(variants[0]["SELLING PRICE"]) || 0;
-  const lastPrice = parseFloat(variants[0]["LAST PRICE"]) || 0;
-  const profitMargin = sellingPrice > 0 ? Math.round(((sellingPrice - lastPrice) / sellingPrice) * 100) : 0;
+  const setSize = parseInt(variants[0]["CHURI IN A SET"], 10) || 12;
+  const sellingPrice = parseNumber(variants[0]["SELLING PRICE"], 0);
+  const hasCost = variants[0]["LAST PRICE"] !== "" && variants[0]["LAST PRICE"] !== null && variants[0]["LAST PRICE"] !== undefined && parseNumber(variants[0]["LAST PRICE"], 0) > 0;
+  const lastPrice = hasCost ? parseNumber(variants[0]["LAST PRICE"], 0) : 0;
+  const profitMarginLabel = hasCost && sellingPrice > 0
+    ? `Cost: ${formatCurrency(lastPrice)} · ${Math.round(((sellingPrice - lastPrice) / sellingPrice) * 100)}% Margin`
+    : `Cost: Not set`;
 
   const totalStockPcs = variants.reduce((s, i) => s + getStock(i), 0);
   const totalStockSets = Math.floor(totalStockPcs / setSize);
 
-  const totalSoldPcs = variants.reduce((s, i) => s + (parseInt(i.SOLD) || 0), 0);
+  const totalSoldPcs = variants.reduce((s, i) => s + (parseInt(i.SOLD, 10) || 0), 0);
   const totalSoldSets = Math.round(totalSoldPcs / setSize);
 
-  const totalCapacityPcs = variants.reduce((s, i) => s + (parseInt(i["TOTAL UNIT"]) || 0), 0);
+  const totalCapacityPcs = variants.reduce((s, i) => s + (parseInt(i["TOTAL UNIT"], 10) || 0), 0);
   const sellThroughRate = totalCapacityPcs > 0 ? Math.round((totalSoldPcs / totalCapacityPcs) * 100) : 0;
 
   const totalStockValue = totalStockSets * sellingPrice;
-  const totalCostCapital = totalStockSets * lastPrice;
 
-  const totalDamagedPcs = variants.reduce((s, i) => s + (parseInt(i.DAMAGED) || 0), 0);
-  const totalRequests = variants.reduce((s, i) => s + (parseInt(i.REQUEST || i.Request) || 0), 0);
+  const totalDamagedPcs = variants.reduce((s, i) => s + (parseInt(i.DAMAGED, 10) || 0), 0);
+  const totalRequests = variants.reduce((s, i) => s + (parseInt(i.REQUEST || i.Request, 10) || 0), 0);
 
-  // Compute 15-day sales velocity for these variants
+  // Compute 15-day sales velocity strictly for these variant serials
   let recent15dSoldPcs = 0;
   const now = new Date();
   const fifteenDaysAgo = new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000);
-  const variantSerials = new Set(variants.map(v => String(v.SERIAL || v.SKU)));
-  const variantNames = new Set(variants.map(v => String(v.NAME || "").toLowerCase()));
+  const variantSerials = new Set(variants.map((v) => safeStr(v.SERIAL || v.SKU).trim()).filter(Boolean));
 
-  allOrders.forEach(o => {
+  allOrders.forEach((o) => {
     if (o.delivery_status === "Returned" || o.delivery_status === "Cancelled") return;
     const oDate = parseOrderDate(o.date);
     if (!oDate || oDate < fifteenDaysAgo) return;
 
-    const serials = String(o.serial || "").split(",").map(s => s.trim());
-    const qtys = String(o.quantity || "1").split(",").map(q => parseInt(q.trim()) || 1);
-    const names = String(o.category || "").split(",").map(n => n.trim().toLowerCase());
-
-    serials.forEach((ser, idx) => {
-      const q = qtys[idx] || qtys[0] || 1;
-      const n = names[idx] || names[0];
-      if ((ser && variantSerials.has(ser)) || (n && variantNames.has(n))) {
-        recent15dSoldPcs += q;
+    parseOrderItems(o, allInventory).forEach((it) => {
+      if (it.serial && variantSerials.has(it.serial)) {
+        recent15dSoldPcs += it.quantity;
       }
     });
   });
@@ -1467,7 +1467,7 @@ function updatePseDisplay() {
           <div style="display:flex; align-items:center; gap:8px; margin-top:4px; flex-wrap:wrap;">
             <span class="badge-set-pcs"><i class="ri-stack-line"></i> ${setSize} pcs/set</span>
             <span style="font-size:12px; font-weight:700; color:var(--primary);">${formatCurrency(sellingPrice)}</span>
-            <span style="font-size:11px; color:var(--text-muted);">(Cost: ${formatCurrency(lastPrice)} · ${profitMargin}% Margin)</span>
+            <span style="font-size:11px; color:var(--text-muted);">(${profitMarginLabel})</span>
           </div>
         </div>
       </div>
@@ -1650,7 +1650,7 @@ function updatePseDisplay() {
           if (!val || val <= 0) return;
           ctx2.save();
           ctx2.font = 'bold 9px Inter, sans-serif';
-          ctx2.fillStyle = 'rgba(255,255,255,0.95)';
+          ctx2.fillStyle = getChartLabelColor();
           ctx2.textAlign = 'center';
           ctx2.textBaseline = 'bottom';
           ctx2.fillText(val, bar.x, bar.y - 3);
@@ -1704,42 +1704,39 @@ function updatePseDisplay() {
 
 // ─── Trending Colors (Top 10) ───────────────────────────
 function renderColorsChart(data) {
+  const matchingSerials = isProductFilterActive() ? getMatchingSerialSet() : null;
   const colors = {};
   data.forEach((r) => {
-    const rawColors = String(r.color || "Unknown");
-    const rawQtys = String(r.quantity || "1");
-    const rawSerials = String(r.serial || "");
-    const colorList = rawColors.split(",").map(s => s.trim());
-    const qtys = rawQtys.split(",").map(s => parseInt(s.trim()) || 1);
-    const serials = rawSerials.split(",").map(s => s.trim());
-
-    colorList.forEach((c, idx) => {
-      if (!c) return;
-      let qty = qtys[idx] || qtys[0] || 1;
-      const serial = serials[idx] || serials[0];
-      const invItem = allInventory.find(i => String(i.SERIAL) === serial);
-      const setSize = invItem ? (parseInt(invItem["CHURI IN A SET"]) || 1) : 1;
-      if (qty > 500 || qty <= 0) qty = setSize; // reject corrupt data
-      colors[c] = (colors[c] || 0) + (qty / setSize);
+    parseOrderItems(r, allInventory).forEach((it) => {
+      if (matchingSerials && (!it.serial || !matchingSerials.has(it.serial))) return;
+      const c = it.color || "Unknown";
+      colors[c] = (colors[c] || 0) + (it.quantity / (it.setSize || 1));
     });
   });
   const sorted = Object.entries(colors).sort((a, b) => b[1] - a[1]).slice(0, 10);
   createHorizontalBar("colorsChart", sorted.map((s) => s[0]), sorted.map((s) => Math.round(s[1] * 10) / 10));
 }
 
-
-
-// ─── Top 5 Customers ────────────────────────────────────
+// ─── Top 5 Customers (deduplicated & normalized phone) ──
 function renderTopCustomers(data) {
+  const matchingSerials = isProductFilterActive() ? getMatchingSerialSet() : null;
+  const seenOrders = new Set();
   const customers = {};
-  data.forEach(r => {
-    const name = r.customer_name || "Unknown";
-    const phone = String(r.customer_phone || "");
-    const key = `${name} (${phone.slice(-4) || "?"})`;
-    customers[key] = (customers[key] || 0) + (parseFloat(r.total_amount) || parseFloat(r.total_price) || 0);
+  data.forEach((r) => {
+    if (seenOrders.has(r.order_id)) return;
+    seenOrders.add(r.order_id);
+    const phone = normalizePhone(r.customer_phone || r.customer_id);
+    const key = phone || safeStr(r.customer_name || "Unknown");
+    if (!customers[key]) {
+      customers[key] = {
+        label: `${r.customer_name || "Unknown"} (${phone ? phone.slice(-4) : "?"})`,
+        total: 0,
+      };
+    }
+    customers[key].total += getOrderScopedRevenue(r, matchingSerials);
   });
-  const sorted = Object.entries(customers).sort((a, b) => b[1] - a[1]).slice(0, 5);
-  createHorizontalBar("topCustomersChart", sorted.map(s => s[0]), sorted.map(s => s[1]));
+  const sorted = Object.values(customers).sort((a, b) => b.total - a.total).slice(0, 5);
+  createHorizontalBar("topCustomersChart", sorted.map((s) => s.label), sorted.map((s) => Math.round(s.total)));
 }
 
 // ─── Revenue vs Collection ──────────────────────────────
@@ -1775,7 +1772,7 @@ function renderRevenueVsCollection(data) {
 
 // ─── Delivery Pipeline ──────────────────────────────────
 function renderDeliveryChart(data) {
-  const statuses = { Pending: 0, Packed: 0, Dispatched: 0, Delivered: 0, Returned: 0 };
+  const statuses = { Pending: 0, Packed: 0, Dispatched: 0, Delivered: 0, Returned: 0, Cancelled: 0 };
   const seen = new Set();
   data.forEach((r) => {
     if (seen.has(r.order_id)) return;
@@ -1906,24 +1903,12 @@ function renderTrendingFinishingSoon(salesData) {
     ? Math.max(1, Math.round((now - minDate) / (1000 * 60 * 60 * 24)))
     : 30;
 
-  // Step 1: Compute total sets sold per product name
+  // Step 1: Compute total sets sold per product name using unified parser
   const productSales = {};
-  salesData.forEach(row => {
-    const rawNames = String(row.category || "Unknown");
-    const rawQtys = String(row.quantity || "1");
-    const rawSerials = String(row.serial || "");
-    const names = rawNames.split(",").map(s => s.trim());
-    const qtys = rawQtys.split(",").map(s => parseInt(s.trim()) || 1);
-    const serials = rawSerials.split(",").map(s => s.trim());
-
-    names.forEach((name, idx) => {
-      if (!name) return;
-      let qty = qtys[idx] || qtys[0] || 1;
-      const serial = serials[idx] || serials[0];
-      const invItem = allInventory.find(i => String(i.SERIAL) === serial);
-      const setSize = invItem ? (parseInt(invItem["CHURI IN A SET"]) || 1) : 1;
-      if (qty > 500 || qty <= 0) qty = setSize;
-      productSales[name] = (productSales[name] || 0) + (qty / setSize);
+  salesData.forEach((row) => {
+    parseOrderItems(row, allInventory).forEach((it) => {
+      const name = it.category || "Unknown";
+      productSales[name] = (productSales[name] || 0) + (it.quantity / (it.setSize || 1));
     });
   });
 
@@ -2063,7 +2048,7 @@ function downloadDashboard() {
   if (!dashboard) return;
   
   const originalBg = dashboard.style.background;
-  dashboard.style.background = getComputedStyle(document.documentElement).getPropertyValue('--bg-color') || "#f8fafc";
+  dashboard.style.background = getComputedStyle(document.documentElement).getPropertyValue("--bg") || "#f8fafc";
   
   html2canvas(dashboard, {
     scale: 2, 

@@ -1,7 +1,7 @@
 {
   "name": "Mihira POS",
   "short_name": "Mihira",
-  "start_url": "/pos.html",
+  "start_url": "./pos.html",
   "display": "standalone",
   "background_color": "#f8fafc",
   "theme_color": "#1f3d3d",

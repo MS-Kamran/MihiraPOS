@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Analytics — Mihira</title>
-    <link rel="stylesheet" href="style.css?v=6">
+    <link rel="stylesheet" href="style.css?v=9">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/remixicon@3.5.0/fonts/remixicon.css" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
@@ -31,6 +31,7 @@
                     <button class="tab-btn active" data-preset="all">All</button>
                 </div>
                 <button class="btn btn-outline" onclick="document.querySelector('.tab-btn[data-preset=\'all\']').click()" style="height:38px;padding:0 16px;" title="Clear Filters"><i class="ri-filter-off-line"></i></button>
+                <button class="btn btn-outline" id="refreshAnalyticsBtn" onclick="loadAnalytics(true)" style="height:38px;padding:0 12px;" title="Refresh Data"><i class="ri-refresh-line"></i></button>
                 <button class="btn btn-primary btn-icon" onclick="downloadDashboard()" style="height:38px; width:38px; padding:0;" title="Download Dashboard as Image"><i class="ri-download-line"></i></button>
             </div>
         </div>
@@ -380,8 +381,8 @@
         </div>
     </div>
 
-    <script>window.APP_CONFIG={API_URL:"https://script.google.com/macros/s/AKfycbwQQrxrQ2A2XuH82kkXM69fX8uskeY93yjos1-AJzKHLhAc682fCLGajURcIlf2tw0M/exec"};</script>
-    <script src="shared.js?v=6"></script>
-    <script src="analytics.js?v=6"></script>
+    <script src="config.js?v=7"></script>
+    <script src="shared.js?v=7"></script>
+    <script src="analytics.js?v=7"></script>
 </body>
 </html>
